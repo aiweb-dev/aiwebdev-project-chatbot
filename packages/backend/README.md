@@ -48,7 +48,7 @@ curl -X POST http://localhost:8788/api/chat \
 
 | Route | Method | Description |
 |-------|--------|-------------|
-| `POST /api/chat` | POST | Accepts `{ messages }` (AI SDK UI messages), returns `{ text }` once the reply is complete |
+| `POST /api/chat` | POST | Accepts `{ messages }`, streams back via AI SDK UIMessageStream |
 
 The route calls `gpt-6-luna` through the OpenAI provider.
 
@@ -59,7 +59,7 @@ packages/backend/
 ├── src/
 │   ├── index.ts           # Hono app entry point
 │   └── routes/
-│       └── chat.ts        # POST /api/chat: one generateText call
+│       └── chat.ts        # POST /api/chat — orchestrates all subsystems
 ├── .dev.vars              # Local secrets (gitignored)
 ├── package.json
 ├── tsconfig.json

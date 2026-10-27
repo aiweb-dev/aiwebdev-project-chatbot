@@ -3,7 +3,9 @@
   "name": "chatbot",
   "main": "src/index.ts",
   "compatibility_date": "2026-07-21",
-  "compatibility_flags": ["nodejs_compat"],
+  // enable_request_signal: request.signal fires when the client disconnects
+  // (default only from 2026-11-17), so Stop aborts the model call.
+  "compatibility_flags": ["nodejs_compat", "enable_request_signal"],
 
   // 8787 is left free for the course's issue-tracker MCP server. The Vite proxy
   // points here.
