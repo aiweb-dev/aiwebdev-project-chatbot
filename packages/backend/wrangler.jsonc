@@ -40,6 +40,19 @@
     "AI_SETTINGS_URL": "https://ai-web.dev"
   },
 
+  // Bug-report workflow (lesson 16): redact → draft → dedupe → approval → file.
+  "workflows": [
+    { "name": "bug-report", "binding": "BUG_REPORT", "class_name": "BugReportWorkflow" }
+  ],
+
+  // D1: bug-report progress for the workflow card (lesson 16). Apply the schema with
+  //   npx wrangler d1 migrations apply chatbot --local    (and --remote once deployed)
+  // No database_id yet: local dev doesn't need one. Run `npx wrangler d1 create chatbot`
+  // and paste its id here before the first deploy that uses it.
+  "d1_databases": [
+    { "binding": "DB", "database_name": "chatbot", "migrations_dir": "migrations" }
+  ],
+
   // Each /api request writes its own record (src/logging.ts), so Cloudflare's
   // automatic per-request invocation log would only duplicate it.
   "observability": {

@@ -14,7 +14,7 @@ import { mapGatewayError } from "../ai/gateway";
 import { evictAISettings } from "../ai/settings";
 import { isEffort } from "../ai/types";
 import { customModel, loadUserModels } from "../providers";
-import { tools, createExecuteCodeTool } from "../tools";
+import { tools, createExecuteCodeTool, createFileBugReportTool, issueTrackerLoaded } from "../tools";
 import { loadMcpTools } from "../mcp";
 import type { McpElicitation, McpServerOutcome } from "../mcp/types";
 import { loadSkill } from "../skills";
@@ -136,7 +136,16 @@ chat.post("/chat", async (c) => {
     providerOptions: config.options(effort),
     abortSignal,
     ...(supportsTools && {
-      tools: { ...tools, ...mcpTools, loadSkill, executeCode: createExecuteCodeTool(c.env) },
+      tools: {
+        ...tools,
+        ...mcpTools,
+        loadSkill,
+        executeCode: createExecuteCodeTool(c.env),
+        // Only when the tracker's tools loaded: without them the run fails at dedupe.
+        ...(issueTrackerLoaded(mcpTools) && {
+          fileBugReport: createFileBugReportTool(c.env, { userId, chatId, model: modelId, effort }),
+        }),
+      },
       stopWhen: isStepCount(5),
     }),
     runtimeContext,

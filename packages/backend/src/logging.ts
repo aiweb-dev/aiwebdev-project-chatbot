@@ -4,7 +4,7 @@ import type { Context, MiddlewareHandler } from "hono";
 import type { AppEnv } from "./types";
 
 /**
- * One structured record per request, written to the
+ * One structured record per request (and per workflow step), written to the
  * Worker console, where Workers Logs indexes its JSON fields.
  *
  * Format and redaction come from `ENVIRONMENT`, never evlog's own `NODE_ENV`

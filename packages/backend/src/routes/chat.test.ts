@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Hono } from "hono";
 import type { AppEnv } from "../types";
 
+vi.mock("cloudflare:workers", () => ({ WorkflowEntrypoint: class {} }));
+vi.mock("cloudflare:workflows", () => ({ NonRetryableError: class extends Error {} }));
 
 const userMeta = vi.hoisted(() => ({ public: {} as object, private: {} as object }));
 vi.mock("@clerk/backend", () => ({
@@ -17,7 +19,7 @@ const makeTool = vi.hoisted(() => async () => {
 });
 vi.mock("../tools", async () => {
   const dummy = await makeTool();
-  return { tools: {}, createExecuteCodeTool: () => dummy };
+  return { tools: {}, createExecuteCodeTool: () => dummy, createFileBugReportTool: () => dummy, issueTrackerLoaded: () => false };
 });
 vi.mock("../skills", async () => ({ loadSkill: await makeTool(), buildSkillsPrompt: () => "" }));
 
@@ -33,6 +35,7 @@ const env = {
   CLERK_SECRET_KEY: "sk",
   CLERK_PUBLISHABLE_KEY: "pk",
   AI_SETTINGS_URL: "https://ai-web.dev",
+  DB: {},
 } as unknown as AppEnv["Bindings"];
 
 const app = new Hono<AppEnv>();
