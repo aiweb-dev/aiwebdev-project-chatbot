@@ -2,10 +2,28 @@ import { Outlet, createRootRoute, useLocation } from "@tanstack/react-router";
 import { UserButton, useAuth } from "@clerk/react";
 import { useEffect } from "react";
 import { signInUrl } from "@/lib/auth";
+import { ChatTitleProvider, useChatTitle } from "@/lib/chat-title";
 
 export const Route = createRootRoute({
   component: RootLayout,
 });
+
+function Header() {
+  const { title } = useChatTitle();
+  return (
+    <header className="flex items-baseline gap-2 border-b px-4 py-3 min-w-0">
+      <span className="text-lg font-semibold shrink-0">Team Assistant</span>
+      {title && (
+        <span className="truncate text-sm text-muted-foreground" title={title}>
+          · {title}
+        </span>
+      )}
+      <div className="ml-auto shrink-0">
+        <UserButton />
+      </div>
+    </header>
+  );
+}
 
 function RootLayout() {
   const { pathname } = useLocation();
@@ -23,14 +41,11 @@ function RootLayout() {
   if (!isLoaded || !isSignedIn) return null;
 
   return (
-    <div className="h-screen flex flex-col">
-      <header className="flex items-center border-b px-4 py-3">
-        <span className="text-lg font-semibold">Chatbot</span>
-        <div className="ml-auto">
-          <UserButton />
-        </div>
-      </header>
-      <Outlet />
-    </div>
+    <ChatTitleProvider>
+      <div className="h-screen flex flex-col">
+        <Header />
+        <Outlet />
+      </div>
+    </ChatTitleProvider>
   );
 }

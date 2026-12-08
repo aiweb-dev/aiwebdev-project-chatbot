@@ -8,7 +8,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import { createFileRoute } from "@tanstack/react-router";
 import { useChat } from "@ai-sdk/react";
-import { DefaultChatTransport } from "ai";
+import { DefaultChatTransport, type UIMessage } from "ai";
 import {
   Conversation,
   ConversationContent,
@@ -54,10 +54,23 @@ import { MessageScrollerItem } from "@/components/ui/message-scroller";
 import { BoxIcon, MessageSquareIcon, SquareIcon } from "lucide-react";
 import { TraceIcon, TraceLine, TraceTitle } from "@/components/ui/trace";
 import { afterStop } from "@/lib/stop";
-import { useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Suggestions } from "@/components/ai-elements/suggestions";
 import { ProgressRow } from "@/components/ai-elements/progress-row";
 import { deriveProgress } from "@/lib/progress";
+import { useChatTitle } from "@/lib/chat-title";
 
+
+/** Sent by the backend after each answer (packages/backend/src/structured/followups.ts). */
+type Followups = { suggestions: string[]; title?: string };
+type ChatMessage = UIMessage<unknown, { followups: Followups }>;
+
+function followupsOf(message: ChatMessage): Followups | undefined {
+  for (const part of message.parts) {
+    if (part.type === "data-followups") return part.data;
+  }
+  return undefined;
+}
 
 /** The backend answers refusals with `{ error }`; useChat passes the body on as the message. */
 function errorText(error: Error): string {
@@ -141,13 +154,14 @@ function ChatPage() {
   const [transport] = useState(
     () =>
       // Same-origin request: the Clerk session cookie goes along automatically.
-      new DefaultChatTransport({
+      new DefaultChatTransport<ChatMessage>({
         api: "/api/chat",
         fetch: apiFetch,
         body: () => ({ model: modelRef.current, effort: effortRef.current }),
       })
   );
-  const { messages, sendMessage, setMessages, stop, status, error } = useChat({ transport });
+  const { messages, sendMessage, setMessages, stop, status, error } = useChat<ChatMessage>({ transport });
+  const { setTitle } = useChatTitle();
 
   // Replies the user stopped on this page; each gets a "Stopped" marker.
   const [stoppedIds, setStoppedIds] = useState<ReadonlySet<string>>(() => new Set());
@@ -171,6 +185,26 @@ function ChatPage() {
     if (selectedModel) send(message.text);
   };
 
+  // The title only arrives with the first answer; later answers never replace it.
+  const title = useMemo(() => {
+    for (const message of messages) {
+      const t = followupsOf(message)?.title;
+      if (t) return t;
+    }
+    return null;
+  }, [messages]);
+  useEffect(() => {
+    setTitle(title);
+    return () => setTitle(null);
+  }, [title, setTitle]);
+
+  // Chips belong to the latest answer only, and hide while a reply is in flight.
+  const last = messages.at(-1);
+  const suggestions =
+    status === "ready" && last?.role === "assistant" && !stoppedIds.has(last.id)
+      ? followupsOf(last)?.suggestions
+      : undefined;
+
   return (
     <div className="flex-1 flex flex-col min-h-0">
       <Conversation className="flex-1 min-h-0">
@@ -193,7 +227,7 @@ function ChatPage() {
             <ConversationEmptyState
               className="flex-1"
               title="What can I help you with?"
-              description="Ask me anything — I can explain concepts and help you think through code."
+              description="Your team's assistant: search docs, read and file issues, run code, and draft bug reports."
               icon={<MessageSquareIcon className="size-8" />}
             />
           ) : (
@@ -235,10 +269,13 @@ function ChatPage() {
                     <TraceTitle>Stopped</TraceTitle>
                   </TraceLine>
                 )}
+                {message === last && suggestions && (
+                  <Suggestions className="mt-2" suggestions={suggestions} onSuggestionClick={send} />
+                )}
               </MessageScrollerItem>
             ))
           )}
-          <ProgressRow progress={deriveProgress(status, messages.at(-1))} />
+          <ProgressRow progress={deriveProgress(status, last)} />
           {error && (
             <p role="alert" className="mx-auto max-w-xl rounded-md border border-destructive/40 px-3 py-2 text-sm text-destructive">
               {errorText(error)}

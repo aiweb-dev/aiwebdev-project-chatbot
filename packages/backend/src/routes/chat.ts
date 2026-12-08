@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import {
   convertToModelMessages,
+  createUIMessageStream,
   createUIMessageStreamResponse,
   streamText,
   toUIMessageStream,
@@ -12,6 +13,7 @@ import { evictAISettings } from "../ai/settings";
 import { isEffort } from "../ai/types";
 import { customModel, loadUserModels } from "../providers";
 import { buildSystemPrompt } from "../prompts/system";
+import { generateFollowups, isFirstExchange } from "../structured/followups";
 
 const chat = new Hono<AppEnv>();
 
@@ -43,16 +45,19 @@ chat.post("/chat", async (c) => {
     effort = requestedEffort;
   }
 
+  // Fires when the client stops the reply or goes away (`enable_request_signal`).
+  // Generation stops with it.
+  const abortSignal = c.req.raw.signal;
+
   const model = config.create();
+  const modelMessages = await convertToModelMessages(messages);
 
   const result = streamText({
     model,
     system: buildSystemPrompt(),
-    messages: await convertToModelMessages(messages),
+    messages: modelMessages,
     providerOptions: config.options(effort),
-    // Fires when the client stops the reply or goes away
-    // (`enable_request_signal`), so generation stops with it.
-    abortSignal: c.req.raw.signal,
+    abortSignal,
   });
 
   // Gateway failures become one safe message; the token never leaves the server.
@@ -62,13 +67,44 @@ chat.post("/chat", async (c) => {
     return mapped.message;
   };
 
-  return createUIMessageStreamResponse({
-    stream: toUIMessageStream({
-      stream: result.stream,
-      sendReasoning: config.sendReasoning,
-      onError: onModelError,
-    }),
+  const stream = createUIMessageStream({
+    onError: onModelError,
+    execute: async ({ writer }) => {
+      writer.merge(
+        toUIMessageStream({
+          stream: result.stream,
+          sendReasoning: config.sendReasoning,
+          onError: onModelError,
+          sendFinish: false,
+        })
+      );
+
+      // Once the answer is complete, add follow-ups (and a title on the first
+      // exchange) to the same assistant message, then finish it.
+      // Stopped mid-answer: this rejects, and there's nothing to add (a
+      // partial reply gets no follow-ups, design D4).
+      let answer: Awaited<typeof result.response>["messages"];
+      try {
+        ({ messages: answer } = await result.response);
+      } catch (error) {
+        if (abortSignal.aborted) return;
+        throw error;
+      }
+      if (abortSignal.aborted) return;
+      const withTitle = isFirstExchange(messages);
+      const followups = await generateFollowups({
+        model,
+        messages: [...modelMessages, ...answer],
+        withTitle,
+        abortSignal,
+      });
+      if (abortSignal.aborted) return;
+      if (followups) writer.write({ type: "data-followups", data: followups });
+      writer.write({ type: "finish" });
+    },
   });
+
+  return createUIMessageStreamResponse({ stream });
 });
 
 export default chat;
