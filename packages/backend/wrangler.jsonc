@@ -42,5 +42,13 @@
   "observability": {
     "enabled": true,
     "logs": { "enabled": true, "invocation_logs": false }
-  }
+  },
+
+  "rules": [
+    {
+      "type": "Text",
+      "globs": ["**/*.md"],
+      "fallthrough": true
+    }
+  ]
 }

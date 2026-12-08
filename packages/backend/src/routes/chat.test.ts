@@ -19,6 +19,7 @@ vi.mock("../tools", async () => {
   const dummy = await makeTool();
   return { tools: {} };
 });
+vi.mock("../skills", async () => ({ loadSkill: await makeTool(), buildSkillsPrompt: () => "" }));
 
 const { default: chatRoutes } = await import("./chat");
 const { default: modelsRoutes } = await import("./models");
