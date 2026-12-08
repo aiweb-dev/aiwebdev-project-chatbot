@@ -63,3 +63,27 @@
 
 - Run `openspec validate user-gateway-models --strict` before implementation and again before archive.
 - Archive the change once it has shipped, and update the `project_access_auth` memory to say the switch is live.
+
+## 10. Course checkpoints (`course` branch, tags `lesson-07` to `lesson-20`)
+
+Decided with the user: rebuild lessons 07 to 20 in place (none are locked), sign-in and the user's gateway first appear at lesson 07, learners use their own Clerk app with the `.dev.vars` gateway fallback (task 4.1 follow-up), and `0004` is folded into `0002`. `lesson-20` must equal `main` outside `openspec/`, `AGENTS.md` and `.github/workflows/lesson-tags.yml` (course-checkpoint-history design §2).
+
+**Where each piece lands**
+- 07: Clerk sign-in and middleware, `resolveAISettings` with the dev fallback, gateway transport, catalog and effort options, `GET /api/models`, the model and effort pickers, the setup state, `.env.example`, `CLERK_*` and `AI_*` in `.dev.vars.example`, `AI_SETTINGS_URL`.
+- 08: Ollama discovery and the Local (Ollama) group; reasoning trace.
+- 10: follow-ups and titles use the resolved model.
+- 13: MCP credentials carry the Clerk `userId`.
+- 16: workflow draft resolves the starter's gateway (`draft-model.ts`); decisions are starter-only.
+- 17: moderation goes through the user's gateway.
+- 18: evals sign in with `CLERK_EVAL_API_KEY`.
+- 19: saved chats and OAuth tokens owned by the Clerk user, `fallbackTitle`, the production Clerk key (`.env.production`, `pk_live` var), `docs/ollama-tunnel.md`.
+- 20: usage and cost metadata, the cost meter, gateway caching. No token cap and no `token_total`.
+
+**Method (per step, from 20 down):** in a worktree, `git revert --no-commit` the lesson's original commit onto the new tree, resolve conflicts keeping the new architecture, hand-strip what the lesson and later lessons add, then verify with the `lesson-tags.yml` steps (frozen install, typecheck, build, backend tests, no tracked `.dev.vars`) and grep for later-lesson code. Replay the trees with `git commit-tree` onto the parent of the current `lesson-07` commit. Derive each lockfile with `pnpm install --lockfile-only`.
+
+- [x] 10.1 Back up `course` and every tag (`backup/course-before-user-gateway`, `backup/lesson-*`; never `git push --tags` while these exist) and build the new lesson-20 tree from `main` (`new/T20`)
+- [x] 10.2 Strip lesson 20 to get the lesson-19 tree (`new/T19`); verified: typecheck, build and 161 backend tests pass
+- [ ] 10.3 Strip 19 (21 conflicts: saved chats and OAuth go, and the model picker has to be ported into lesson 18's chat page), then 18, 17, 16, 15 to 07; verify each
+- [ ] 10.4 Replay the trees as new commits and tags, fix each lockfile, run the tag checks on every tag, and check `git diff --stat lesson-20 main -- . ':!openspec' ':!AGENTS.md' ':!.github/workflows/lesson-tags.yml'` prints nothing
+- [ ] 10.5 Force-push `course` and the tags (asks the user first), then run the Lesson tags workflow
+
