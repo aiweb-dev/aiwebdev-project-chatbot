@@ -13,6 +13,7 @@ vi.mock("@clerk/backend", () => ({
 const { default: chatRoutes } = await import("./chat");
 const { default: modelsRoutes } = await import("./models");
 const { clearAISettingsCache } = await import("../ai/settings");
+const { clearOllamaCache } = await import("../ai/ollama");
 
 const TOKEN = "gw-super-secret-token-value";
 const gateway = { accountId: "a".repeat(32), gatewayId: "chat", token: TOKEN };
@@ -38,6 +39,7 @@ const userMessage = { id: "m1", role: "user", parts: [{ type: "text", text: "hi"
 
 beforeEach(() => {
   clearAISettingsCache();
+  clearOllamaCache();
   userMeta.public = {};
   userMeta.private = {};
 });
@@ -52,6 +54,23 @@ describe("GET /api/models", () => {
     expect(body.defaultModel).toBe("@cf/google/gemma-4-26b-a4b-it");
     expect(body.models.map((m) => m.id)).toContain("openai/gpt-6-luna");
     expect(JSON.stringify(body)).not.toContain(TOKEN);
+  });
+
+  it("lists only Ollama models for an Ollama-only user", async () => {
+    userMeta.public = { aiProvider: "ollama", ollamaHost: "https://tunnel.example", ollamaModel: "qwen3:8b" };
+    vi.stubGlobal(
+      "fetch",
+      async (url: string) =>
+        new Response(JSON.stringify(String(url).endsWith("/api/tags") ? { models: [{ name: "qwen3:8b" }] } : { capabilities: ["tools"] }))
+    );
+    const body = (await (await app.request("/api/models", {}, env)).json()) as {
+      models: { id: string; source: string }[];
+      defaultModel: string;
+      gatewayConnected: boolean;
+    };
+    expect(body.models).toEqual([expect.objectContaining({ id: "ollama/qwen3:8b", source: "ollama" })]);
+    expect(body.defaultModel).toBe("ollama/qwen3:8b");
+    expect(body.gatewayConnected).toBe(false);
   });
 
   it("returns an empty list and the setup URL when nothing is configured", async () => {

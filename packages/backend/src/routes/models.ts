@@ -16,6 +16,7 @@ models.get("/models", async (c) => {
       supportsTools: m.supportsTools,
       efforts: m.efforts,
       defaultEffort: m.defaultEffort ?? null,
+      details: m.details ?? null,
     })),
     defaultModel,
     gatewayConnected: settings.gateway !== null,

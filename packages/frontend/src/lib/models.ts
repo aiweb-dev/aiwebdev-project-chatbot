@@ -2,17 +2,18 @@ import { useEffect, useState } from "react";
 import { apiFetch } from "@/lib/auth";
 
 export type Effort = "off" | "low" | "medium" | "high";
-export type Provider = "openai" | "anthropic" | "workers-ai" | "gateway";
+export type Provider = "openai" | "anthropic" | "workers-ai" | "ollama" | "gateway";
 
 /** Mirrors GET /api/models (backend routes/models.ts). */
 export type ModelInfo = {
   id: string;
   name: string;
   provider: Provider;
-  source: "gateway";
+  source: "gateway" | "ollama";
   supportsTools: boolean;
   efforts: Effort[];
   defaultEffort: Effort | null;
+  details: { parameterSize?: string; quantization?: string } | null;
 };
 
 export type ModelsResponse = {
@@ -61,6 +62,7 @@ export const MODEL_GROUPS: { provider: Provider; heading: string }[] = [
   { provider: "anthropic", heading: "Anthropic" },
   { provider: "workers-ai", heading: "Workers AI" },
   { provider: "gateway", heading: "Other (via your gateway)" },
+  { provider: "ollama", heading: "Local (Ollama)" },
 ];
 
 /** models.dev logo ids; providers without one get no logo. */

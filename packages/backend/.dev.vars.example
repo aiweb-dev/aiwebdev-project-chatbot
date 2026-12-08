@@ -26,3 +26,5 @@ ENVIRONMENT=development
 # AI_GATEWAY_TOKEN=            # a token with the AI Gateway Run permission
 # AI_MODEL=openai/gpt-6-luna   # optional default model
 
+# Ollama URL: local-development fallback when your user has no saved Ollama host
+OLLAMA_BASE_URL=http://localhost:11434

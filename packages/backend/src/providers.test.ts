@@ -1,6 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { catalog, defaultModelId, FALLBACK_MODEL, listModels, resolveEffort } from "./providers";
+import { clearOllamaCache } from "./ai/ollama";
 import type { AISettings } from "./ai/settings";
+import type { AppEnv } from "./types";
 
 const gateway = { accountId: "a".repeat(32), gatewayId: "chat", token: "gw-token" };
 const settings = (over: Partial<AISettings> = {}): AISettings => ({
@@ -11,8 +13,14 @@ const settings = (over: Partial<AISettings> = {}): AISettings => ({
   ollamaModel: null,
   ...over,
 });
+const env = { ENVIRONMENT: "production" } as AppEnv["Bindings"];
 
-const find = async (id: string, s = settings()) => (await listModels(s)).find((m) => m.id === id)!;
+afterEach(() => {
+  vi.unstubAllGlobals();
+  clearOllamaCache();
+});
+
+const find = async (id: string, s = settings()) => (await listModels(env, s)).find((m) => m.id === id)!;
 
 describe("catalog", () => {
   it("includes the launch models", () => {
@@ -22,7 +30,7 @@ describe("catalog", () => {
   });
 
   it("lists nothing hosted without a gateway", async () => {
-    expect(await listModels(settings({ gateway: null }))).toEqual([]);
+    expect(await listModels(env, settings({ gateway: null }))).toEqual([]);
   });
 
   it("offers a model with no effort control", async () => {
@@ -82,17 +90,47 @@ describe("the user's saved model", () => {
   });
 
   it("isn't duplicated when it's in the catalog", async () => {
-    const all = await listModels(settings({ model: "openai/gpt-6-luna" }));
+    const all = await listModels(env, settings({ model: "openai/gpt-6-luna" }));
     expect(all.filter((m) => m.id === "openai/gpt-6-luna")).toHaveLength(1);
   });
 });
 
+describe("ollama models", () => {
+  it("are listed from the user's host and map effort to think", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) =>
+        String(url).endsWith("/api/tags")
+          ? new Response(JSON.stringify({ models: [{ name: "qwen3:8b" }] }))
+          : new Response(JSON.stringify({ capabilities: ["tools", "thinking"] }))
+      )
+    );
+    const s = settings({ gateway: null, ollamaHost: "https://tunnel.example" });
+    const qwen = await find("ollama/qwen3:8b", s);
+    expect(qwen).toMatchObject({ source: "ollama", supportsTools: true });
+    expect(qwen.options("off")).toEqual({ ollama: { think: false } });
+    expect(qwen.options("high")).toEqual({ ollama: { think: true } });
+  });
+});
+
 describe("defaultModelId", () => {
+  const ollamaAvailable = [{ id: "ollama/qwen3:8b" }] as Parameters<typeof defaultModelId>[1];
+
+  it("uses the Ollama model when Ollama is active and the host lists it", () => {
+    expect(defaultModelId(settings({ provider: "ollama", ollamaModel: "qwen3:8b" }), ollamaAvailable)).toBe("ollama/qwen3:8b");
+  });
+
+  it("falls back to the saved gateway model when the Ollama model isn't available", () => {
+    expect(defaultModelId(settings({ provider: "ollama", ollamaModel: "gone:1b", model: "openai/gpt-6-luna" }), ollamaAvailable)).toBe(
+      "openai/gpt-6-luna"
+    );
+  });
+
   it("uses the saved gateway model", () => {
-    expect(defaultModelId(settings({ model: "anthropic/claude-sonnet-5-5" }))).toBe("anthropic/claude-sonnet-5-5");
+    expect(defaultModelId(settings({ model: "anthropic/claude-sonnet-5-5" }), [])).toBe("anthropic/claude-sonnet-5-5");
   });
 
   it("uses the Workers AI Gemma model when nothing is saved", () => {
-    expect(defaultModelId(settings())).toBe(FALLBACK_MODEL);
+    expect(defaultModelId(settings(), [])).toBe(FALLBACK_MODEL);
   });
 });

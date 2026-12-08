@@ -2,19 +2,21 @@ import type { ChatStatus, UIMessage } from "ai";
 
 /**
  * What the progress row under the conversation says, or null when it's hidden
- * (design D1 of responsive-chat-feedback). It fills the gap where a reply is
- * in flight but nothing on the page is moving yet: before the first part.
+ * (design D1 of responsive-chat-feedback). It fills the gaps where a reply is
+ * in flight but nothing on the page is moving: before the first part, and
+ * between the end of the thinking and the start of the answer.
  */
-export type Progress = { kind: "thinking" };
+export type Progress = { kind: "thinking" } | { kind: "working" };
 
 type Part = UIMessage["parts"][number];
 
 /** Parts the user can see. `step-start` and `data-*` parts render nothing. */
 function isVisible(part: Part): boolean {
-  return part.type === "text" && part.text.length > 0;
+  if (part.type === "text") return part.text.length > 0;
+  return part.type === "reasoning";
 }
 
-/** Whether a reply shows anything yet. */
+/** Whether a reply shows anything yet: text or reasoning. */
 export function hasVisibleParts(message: UIMessage): boolean {
   return message.parts.some(isVisible);
 }
@@ -23,13 +25,23 @@ export function deriveProgress(status: ChatStatus, last: UIMessage | undefined):
   if (status === "submitted") return { kind: "thinking" };
   if (status !== "streaming") return null;
   if (!last || last.role !== "assistant") return { kind: "thinking" };
-  // Streaming text is its own progress.
-  return hasVisibleParts(last) ? null : { kind: "thinking" };
+
+  const visible = last.parts.filter(isVisible);
+  const part = visible.at(-1);
+  if (!part) return { kind: "thinking" };
+
+  // Streaming text is its own progress. Finished text with nothing after it
+  // is the answer, while only the rest of the response is still coming.
+  if (part.type === "text") return null;
+  if (part.type === "reasoning" && part.state === "streaming") return null;
+  return { kind: "working" }; // thinking finished; the answer hasn't started
 }
 
 export function progressLabel(progress: Progress): string {
   switch (progress.kind) {
     case "thinking":
       return "Thinking…";
+    case "working":
+      return "Working…";
   }
 }

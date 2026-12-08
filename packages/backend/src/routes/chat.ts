@@ -62,7 +62,11 @@ chat.post("/chat", async (c) => {
   };
 
   return createUIMessageStreamResponse({
-    stream: toUIMessageStream({ stream: result.stream, onError: onModelError }),
+    stream: toUIMessageStream({
+      stream: result.stream,
+      sendReasoning: config.sendReasoning,
+      onError: onModelError,
+    }),
   });
 });
 

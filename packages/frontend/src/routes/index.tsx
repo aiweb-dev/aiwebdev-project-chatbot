@@ -1,5 +1,7 @@
 import { apiFetch } from "@/lib/auth";
 import { LOGO_PROVIDER, MODEL_GROUPS, useModels, type Effort, type ModelInfo } from "@/lib/models";
+import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -19,6 +21,11 @@ import {
   MessageContent,
   MessageResponse,
 } from "@/components/ai-elements/message";
+import {
+  Reasoning,
+  ReasoningContent,
+  ReasoningTrigger,
+} from "@/components/ai-elements/reasoning";
 import {
   PromptInput,
   PromptInputBody,
@@ -45,6 +52,7 @@ import {
 } from "@/components/ai-elements/model-selector";
 import { MessageScrollerItem } from "@/components/ui/message-scroller";
 import { BoxIcon, MessageSquareIcon, SquareIcon } from "lucide-react";
+import { TraceIcon, TraceLine, TraceTitle } from "@/components/ui/trace";
 import { afterStop } from "@/lib/stop";
 import { useRef, useState } from "react";
 import { ProgressRow } from "@/components/ai-elements/progress-row";
@@ -73,10 +81,31 @@ function ProviderLogo({ model }: { model: ModelInfo }) {
   return logo ? <ModelSelectorLogo provider={logo} /> : <BoxIcon className="size-3.5" aria-hidden />;
 }
 
+/** Size, quantization and capabilities of a local model, on hover. */
+function OllamaDetails({ model }: { model: ModelInfo }) {
+  return (
+    <HoverCard openDelay={150}>
+      <HoverCardTrigger asChild>
+        <span className="ml-auto text-xs text-muted-foreground">{model.details?.parameterSize ?? "local"}</span>
+      </HoverCardTrigger>
+      <HoverCardContent side="right" className="space-y-2 text-sm">
+        <p className="font-medium">{model.name}</p>
+        <p className="text-muted-foreground">
+          {[model.details?.parameterSize, model.details?.quantization].filter(Boolean).join(" · ") || "Details unavailable"}
+        </p>
+        <div className="flex flex-wrap gap-1">
+          <Badge variant={model.supportsTools ? "default" : "secondary"}>{model.supportsTools ? "Tools" : "No tools"}</Badge>
+          {model.efforts.length > 0 && <Badge variant="outline">Thinking</Badge>}
+        </div>
+      </HoverCardContent>
+    </HoverCard>
+  );
+}
+
 /** What the picker shows for an id typed in by hand (the backend treats it like an uncatalogued saved model). */
 function customModelInfo(id: string): ModelInfo {
   const provider = id.startsWith("openai/") ? "openai" : id.startsWith("anthropic/") ? "anthropic" : id.startsWith("@cf/") ? "workers-ai" : "gateway";
-  return { id, name: id, provider, source: "gateway", supportsTools: true, efforts: [], defaultEffort: null };
+  return { id, name: id, provider, source: "gateway", supportsTools: true, efforts: [], defaultEffort: null, details: null };
 }
 
 const MODEL_ID = /^[A-Za-z0-9._:/@-]{1,100}$/;
@@ -177,6 +206,18 @@ function ChatPage() {
                 <Message from={message.role}>
                   <MessageContent>
                     {message.parts.map((part, i) => {
+                      if (part.type === "reasoning") {
+                        return (
+                          <Reasoning
+                            key={i}
+                            isStreaming={part.state === "streaming"}
+                            isEmpty={part.text.length === 0}
+                          >
+                            <ReasoningTrigger />
+                            <ReasoningContent>{part.text}</ReasoningContent>
+                          </Reasoning>
+                        );
+                      }
                       if (part.type === "text") {
                         return (
                           <MessageResponse key={i}>{part.text}</MessageResponse>
@@ -187,10 +228,12 @@ function ChatPage() {
                   </MessageContent>
                 </Message>
                 {stoppedIds.has(message.id) && (
-                  <p className="mt-2 flex items-center gap-2 text-sm text-muted-foreground">
-                    <SquareIcon className="size-3" />
-                    Stopped
-                  </p>
+                  <TraceLine className="mt-2">
+                    <TraceIcon>
+                      <SquareIcon />
+                    </TraceIcon>
+                    <TraceTitle>Stopped</TraceTitle>
+                  </TraceLine>
                 )}
               </MessageScrollerItem>
             ))
@@ -280,6 +323,7 @@ function ChatPage() {
                               <ModelSelectorItem key={m.id} value={m.id}>
                                 <ProviderLogo model={m} />
                                 <ModelSelectorName>{m.name}</ModelSelectorName>
+                                {m.source === "ollama" && <OllamaDetails model={m} />}
                               </ModelSelectorItem>
                             ))}
                           </ModelSelectorList>

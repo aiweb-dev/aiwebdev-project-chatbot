@@ -1,24 +1,27 @@
 import type { LanguageModel, streamText } from "ai";
+import { createOllama } from "ollama-ai-provider-v2";
 import { gatewayModel } from "./ai/gateway";
 import { modelName, resolveAISettings } from "./ai/settings";
+import { discoverOllama, ollamaHostFor, type OllamaModel } from "./ai/ollama";
 import type { AISettings } from "./ai/settings";
 import type { Effort } from "./ai/types";
 import type { AppEnv } from "./types";
 
 type ProviderOptions = Parameters<typeof streamText>[0]["providerOptions"];
 
-export type Provider = "openai" | "anthropic" | "workers-ai" | "gateway";
+export type Provider = "openai" | "anthropic" | "workers-ai" | "ollama" | "gateway";
 
 /** What a chat request needs to know about one model (design D4). */
 export type ResolvedModel = {
   id: string;
   name: string;
   provider: Provider;
-  source: "gateway";
+  source: "gateway" | "ollama";
   supportsTools: boolean;
   efforts: Effort[];
   defaultEffort?: Effort;
   sendReasoning: boolean;
+  details?: { parameterSize?: string; quantization?: string };
   /** Provider options for an effort level (undefined: the model has no effort control). */
   options(effort?: Effort): ProviderOptions;
   create(): LanguageModel;
@@ -121,13 +124,32 @@ function gatewayResolved(settings: AISettings, id: string, entry?: CatalogEntry)
   };
 }
 
-/** Everything the user can chat with: the gateway catalog (plus their saved model).*/
-export async function listModels(settings: AISettings): Promise<ResolvedModel[]> {
+function ollamaResolved(host: string, model: OllamaModel): ResolvedModel {
+  return {
+    id: model.id,
+    name: model.name,
+    provider: "ollama",
+    source: "ollama",
+    supportsTools: model.supportsTools,
+    efforts: model.efforts,
+    defaultEffort: model.defaultEffort,
+    sendReasoning: model.efforts.length > 0,
+    details: model.details,
+    // The Ollama provider only switches thinking on or off.
+    options: (effort) => (effort && model.efforts.length ? { ollama: { think: effort !== "off" } } : undefined),
+    create: () => createOllama({ baseURL: `${host}/api` })(model.name),
+  };
+}
+
+/** Everything the user can chat with: the gateway catalog (plus their saved model) and their Ollama models. */
+export async function listModels(env: AppEnv["Bindings"], settings: AISettings): Promise<ResolvedModel[]> {
   const models: ResolvedModel[] = [];
   if (settings.gateway) {
     for (const [id, entry] of Object.entries(catalog)) models.push(gatewayResolved(settings, id, entry));
     if (settings.model && !Object.hasOwn(catalog, settings.model)) models.push(gatewayResolved(settings, settings.model));
   }
+  const host = ollamaHostFor(settings, env);
+  if (host) models.push(...(await discoverOllama(host)).map((m) => ollamaResolved(host, m)));
   return models;
 }
 
@@ -140,8 +162,16 @@ export function customModel(settings: AISettings, id: string): ResolvedModel | n
   return settings.gateway && modelName.safeParse(id).success ? gatewayResolved(settings, id) : null;
 }
 
-/** The model a request without `model` uses: the user's saved gateway model, else the Workers AI default. */
-export function defaultModelId(settings: AISettings): string {
+/**
+ * The model a request without `model` uses: the user's Ollama model when Ollama
+ * is their active backend and it's available, else their saved gateway model,
+ * else the Workers AI default.
+ */
+export function defaultModelId(settings: AISettings, available: ResolvedModel[]): string {
+  if (settings.provider === "ollama" && settings.ollamaModel) {
+    const id = `ollama/${settings.ollamaModel}`;
+    if (available.some((m) => m.id === id)) return id;
+  }
   return settings.model ?? FALLBACK_MODEL;
 }
 
@@ -159,9 +189,9 @@ export function resolveEffort(
 /** The user's settings, their available models and the id a request without `model` uses. */
 export async function loadUserModels(env: AppEnv["Bindings"], userId: string) {
   const settings = await resolveAISettings(env, userId);
-  const models = await listModels(settings);
-  const preferred = defaultModelId(settings);
-  // A user without a gateway has no models, so the Workers AI fallback isn't offered to them.
+  const models = await listModels(env, settings);
+  const preferred = defaultModelId(settings, models);
+  // An Ollama-only user has no gateway, so the Workers AI fallback isn't available to them.
   const defaultModel = models.some((m) => m.id === preferred) ? preferred : (models[0]?.id ?? null);
   return { settings, models, defaultModel };
 }

@@ -2,6 +2,8 @@ export type AppEnv = {
   Bindings: {
     /** "development" under `pnpm dev` (set by the dev script); anything else counts as production */
     ENVIRONMENT?: string;
+    /** Ollama base URL for the gemma4:12b model (default: http://localhost:11434) */
+    OLLAMA_BASE_URL?: string;
     /** Clerk secret key of this deployment's instance (secret) */
     CLERK_SECRET_KEY: string;
     /** Clerk publishable key of the same instance (wrangler.jsonc vars; .dev.vars points it at the dev instance) */

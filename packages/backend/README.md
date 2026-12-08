@@ -8,6 +8,7 @@ Hono + Cloudflare Workers backend with AI SDK v7. The sections below cover what 
 - [pnpm](https://pnpm.io/)
 - A [Cloudflare account](https://dash.cloudflare.com/sign-up)
 - An [OpenAI API key](https://platform.openai.com/api-keys)
+- (Optional) [Ollama](https://ollama.com) on `:11434` — your local models appear in the model picker when running locally
 
 ## Local Development
 
@@ -57,8 +58,9 @@ curl -X POST http://localhost:8788/api/chat \
 Models come from the signed-in user's own setup (`providers.ts`, `ai/`):
 
 - **Gateway models** use the gateway saved in the user's Clerk account. Ids follow the gateway's naming: `openai/gpt-6-luna`, `anthropic/claude-sonnet-5-5`, `@cf/google/gemma-4-26b-a4b-it`. Known vendors are called through their native gateway endpoints (so reasoning effort and thinking apply); other `provider/model` ids use the provider-neutral route. The catalog (`catalog` in `providers.ts`) lists display name and effort levels; to add a hosted model, add an entry. The user's saved model is always offered, even uncatalogued.
-- **Default model** when a request names none: the user's saved gateway model, else `@cf/google/gemma-4-26b-a4b-it`.
-- **Effort** (`off`, `low`, `medium`, `high`) maps to each provider's own setting: OpenAI `reasoningEffort`, Anthropic adaptive thinking plus `effort`.
+- **Ollama models** (`ollama/<name>`) are discovered from the user's Ollama host (`ai/ollama.ts`; locally it falls back to `OLLAMA_BASE_URL`). Thinking models offer `off` and `high`.
+- **Default model** when a request names none: the user's Ollama model if Ollama is their active backend and available, else their saved gateway model, else `@cf/google/gemma-4-26b-a4b-it`.
+- **Effort** (`off`, `low`, `medium`, `high`) maps to each provider's own setting: OpenAI `reasoningEffort`, Anthropic adaptive thinking plus `effort`, Ollama `think`.
 
 ## Project Structure
 
@@ -66,7 +68,7 @@ Models come from the signed-in user's own setup (`providers.ts`, `ai/`):
 packages/backend/
 ├── src/
 │   ├── index.ts           # Hono app entry point
-│   ├── providers.ts       # Model registry (OpenAI)
+│   ├── providers.ts       # Model registry (OpenAI, Ollama)
 │   └── routes/
 │       └── chat.ts        # POST /api/chat — orchestrates all subsystems
 ├── .dev.vars              # Local secrets (gitignored)
@@ -83,3 +85,4 @@ packages/backend/
 | `CLERK_PUBLISHABLE_KEY` | Yes | `wrangler.jsonc` vars | Clerk publishable key of the same instance; `.dev.vars` overrides it locally |
 | `AI_SETTINGS_URL` | No | `wrangler.jsonc` vars | The website's AI settings page, linked from reconnect and setup messages |
 | `VITE_CLERK_PUBLISHABLE_KEY` | Frontend | — | In `packages/frontend/.env.local`: the publishable key the frontend build uses |
+| `OLLAMA_BASE_URL` | No | `http://localhost:11434` | Local-development fallback Ollama URL, for when a user has no saved Ollama host |
