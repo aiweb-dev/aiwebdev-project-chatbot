@@ -8,7 +8,11 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import { createFileRoute } from "@tanstack/react-router";
 import { useChat } from "@ai-sdk/react";
-import { DefaultChatTransport, type UIMessage } from "ai";
+import {
+  DefaultChatTransport,
+  lastAssistantMessageIsCompleteWithApprovalResponses,
+  type UIMessage,
+} from "ai";
 import {
   Conversation,
   ConversationContent,
@@ -56,6 +60,7 @@ import { BoxIcon, MessageSquareIcon, SquareIcon } from "lucide-react";
 import { TraceIcon, TraceLine, TraceTitle } from "@/components/ui/trace";
 import { afterStop, STOPPED_TOOL_ERROR } from "@/lib/stop";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { Confirmation } from "@/components/ai-elements/confirmation";
 import { Suggestions } from "@/components/ai-elements/suggestions";
 import { ProgressRow } from "@/components/ai-elements/progress-row";
 import { deriveProgress } from "@/lib/progress";
@@ -98,11 +103,20 @@ function ToolInvocation({ part }: { part: ToolPart }) {
 
 /** Sent by the backend after each answer (packages/backend/src/structured/followups.ts). */
 type Followups = { suggestions: string[]; title?: string };
-type ChatMessage = UIMessage<unknown, { followups: Followups }>;
+/** Sent when an MCP server pauses a tool call to ask the user (backend mcp/types.ts). */
+type McpElicitation = { toolCallId: string; server: string; message: string };
+type ChatMessage = UIMessage<unknown, { followups: Followups; "mcp-elicitation": McpElicitation }>;
 
 function followupsOf(message: ChatMessage): Followups | undefined {
   for (const part of message.parts) {
     if (part.type === "data-followups") return part.data;
+  }
+  return undefined;
+}
+
+function elicitationFor(message: ChatMessage, toolCallId: string): McpElicitation | undefined {
+  for (const part of message.parts) {
+    if (part.type === "data-mcp-elicitation" && part.data.toolCallId === toolCallId) return part.data;
   }
   return undefined;
 }
@@ -119,6 +133,13 @@ function errorText(error: Error): string {
   return "Something went wrong. Try again.";
 }
 
+const isAwaitingApproval = (message: ChatMessage | undefined) =>
+  message?.parts.some((part) => "state" in part && part.state === "approval-requested") ?? false;
+
+/** Answered (approved or declined) but not yet run: the request that runs it failed, e.g. on a model without tools. */
+const hasAnsweredApproval = (message: ChatMessage | undefined) =>
+  message?.role === "assistant" &&
+  message.parts.some((part) => "state" in part && part.state === "approval-responded");
 
 export const Route = createFileRoute("/")({
   component: ChatPage,
@@ -181,7 +202,8 @@ function ChatPage() {
   const effort = selectedModel?.efforts.length
     ? ((picked && selectedModel.efforts.includes(picked) ? picked : undefined) ?? selectedModel.defaultEffort ?? undefined)
     : undefined;
-  // Model and effort ride on the transport, not on each sendMessage call.
+  // Model and effort ride on the transport, not on each sendMessage call, so
+  // the automatic resend after a confirmation uses the same ones.
   const modelRef = useRef(model);
   modelRef.current = model;
   const effortRef = useRef(effort);
@@ -195,7 +217,11 @@ function ChatPage() {
         body: () => ({ model: modelRef.current, effort: effortRef.current }),
       })
   );
-  const { messages, sendMessage, setMessages, stop, status, error } = useChat<ChatMessage>({ transport });
+  const { messages, sendMessage, setMessages, stop, status, error, addToolApprovalResponse } = useChat<ChatMessage>({
+    transport,
+    // After the user answers a confirmation card, continue the same answer.
+    sendAutomaticallyWhen: lastAssistantMessageIsCompleteWithApprovalResponses,
+  });
   const { setTitle } = useChatTitle();
 
   // Replies the user stopped on this page; each gets a "Stopped" marker.
@@ -237,7 +263,7 @@ function ChatPage() {
   // Chips belong to the latest answer only, and hide while a reply is in flight.
   const last = messages.at(-1);
   const suggestions =
-    status === "ready" && last?.role === "assistant" && !stoppedIds.has(last.id)
+    status === "ready" && last?.role === "assistant" && !isAwaitingApproval(last) && !stoppedIds.has(last.id)
       ? followupsOf(last)?.suggestions
       : undefined;
 
@@ -293,10 +319,39 @@ function ChatPage() {
                           <MessageResponse key={i}>{part.text}</MessageResponse>
                         );
                       }
-                      if (part.type.startsWith("tool-")) {
-                        return (
-                          <ToolInvocation key={i} part={part as ToolPart} />
-                        );
+                      if (part.type.startsWith("tool-") || part.type === "dynamic-tool") {
+                        const toolPart = part as ToolPart;
+                        const elicitation = elicitationFor(message, toolPart.toolCallId);
+                        if (elicitation && "approval" in toolPart && toolPart.approval) {
+                          const { approval } = toolPart;
+                          return (
+                            <div key={i}>
+                              <Confirmation
+                                server={elicitation.server}
+                                message={elicitation.message}
+                                state={
+                                  approval.approved === undefined
+                                    ? "pending"
+                                    : approval.approved
+                                      ? "approved"
+                                      : "cancelled"
+                                }
+                                onApprove={() => addToolApprovalResponse({ id: approval.id, approved: true })}
+                                onCancel={() =>
+                                  addToolApprovalResponse({
+                                    id: approval.id,
+                                    approved: false,
+                                    reason: "The user cancelled this action.",
+                                  })
+                                }
+                              />
+                              {toolPart.state !== "approval-requested" && (
+                                <ToolInvocation part={toolPart} />
+                              )}
+                            </div>
+                          );
+                        }
+                        return <ToolInvocation key={i} part={toolPart} />;
                       }
                       return null;
                     })}
@@ -320,6 +375,12 @@ function ChatPage() {
           {error && (
             <p role="alert" className="mx-auto max-w-xl rounded-md border border-destructive/40 px-3 py-2 text-sm text-destructive">
               {errorText(error)}
+              {status !== "streaming" && status !== "submitted" && hasAnsweredApproval(last) && (
+                // With no message, sendMessage resends the answered step.
+                <Button variant="outline" size="sm" className="ml-2" onClick={() => sendMessage()}>
+                  Continue
+                </Button>
+              )}
             </p>
           )}
         </ConversationContent>

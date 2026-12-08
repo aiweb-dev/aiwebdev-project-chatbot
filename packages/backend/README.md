@@ -70,6 +70,75 @@ Models come from the signed-in user's own setup (`providers.ts`, `ai/`):
 - **Default model** when a request names none: the user's Ollama model if Ollama is their active backend and available, else their saved gateway model, else `@cf/google/gemma-4-26b-a4b-it`.
 - **Effort** (`off`, `low`, `medium`, `high`) maps to each provider's own setting: OpenAI `reasoningEffort`, Anthropic adaptive thinking plus `effort`, Ollama `think`.
 
+## MCP — Remote Tool Federation
+
+The chatbot connects to external [Model Context Protocol](https://modelcontextprotocol.io/) servers and exposes their tools alongside local tools. This lets the model call remote APIs (search docs, query knowledge bases) without custom tool implementations.
+
+### Architecture
+
+Two interchangeable MCP client implementations behind a common `McpToolLoader` interface:
+
+| Implementation | File | Description |
+|---------------|------|-------------|
+| **Raw** (default) | `mcp/raw-loader.ts` | Hand-rolled Streamable HTTP client. Handles both plain JSON and SSE JSON-RPC responses, and MRTR confirmations. |
+| **AI SDK** | `mcp/ai-sdk-loader.ts` | Uses `@ai-sdk/mcp` `createMCPClient` |
+
+Selected via the `MCP_IMPL` env var (default: `"raw"`).
+
+### Configured Servers
+
+Defined in `mcp/config.ts`:
+
+| Server | URL | Purpose |
+|--------|-----|---------|
+| `cf-docs` | `https://docs.mcp.cloudflare.com/mcp` | Cloudflare documentation search |
+| `deepwiki` | `https://mcp.deepwiki.com/mcp` | Open-source project knowledge base |
+| `issue-tracker` | `ISSUE_TRACKER_URL` (`http://localhost:8787/mcp` under `pnpm dev`) | The course's issue tracker (projects, issues) |
+
+Remote tools are namespaced as `${serverName}_${toolName}` to prevent collisions with local tools.
+
+### Connection Handling
+
+- All servers connect in parallel with a **5-second timeout** per server
+- Failed connections log a warning and are skipped — the chatbot continues with available tools
+- Sessions are cleaned up via `DELETE` in the `onEnd` callback (deferred with `waitUntil`)
+
+### The Issue Tracker (local)
+
+The `issue-tracker` server is the course's own MCP server (the `mcp-server` repo). It must run on port **8787**, because it rejects any other Host. That's why this backend runs on 8788.
+
+1. In the `mcp-server` repo, follow its README to set up the local database, then run `pnpm dev`.
+2. Here, run `pnpm dev` from the root. It passes `--var ENVIRONMENT:development` (turns on dev tokens) and `--var ISSUE_TRACKER_URL:http://localhost:8787/mcp`.
+3. Ask the chat to *"list the open issues in the demo project"*. It calls `issue-tracker_search_issues` on `proj-demo`.
+
+There are no real accounts. Each call carries a development token minted for a **persona**:
+
+| Persona | Role | Can |
+|---------|------|-----|
+| `user-alice` | admin | everything, including `delete_project` |
+| `user-bob` (default) | member | read, create and update issues |
+| `user-carol` | viewer | read only |
+
+To switch persona, set `ISSUE_TRACKER_PERSONA` in `.dev.vars` and restart, or for one session run `npx wrangler dev --var ENVIRONMENT:development --var ISSUE_TRACKER_PERSONA:user-alice`. The tracker's `/auth/dev-token` endpoint exists only in development, so this checkpoint's issue-tracker tools work locally only.
+
+**Confirmations (MRTR elicitation).** Some tools ask before acting. As Alice, *"delete the project <id>"* shows a confirmation card with the tracker's message:
+- **Approve** retries the call with the answer, and the project is deleted.
+- **Cancel** leaves the project, and the model is told it was cancelled.
+
+Only the raw client (`MCP_IMPL=raw`) supports this. To restore the demo data afterwards, run `pnpm db:reset:local` in `mcp-server`.
+
+### Adding an MCP Server
+
+Add an entry to the `mcpServers` array in `mcp/config.ts`:
+
+```typescript
+{
+  name: "my-server",
+  url: "https://my-server.example.com/mcp",
+  enabled: true,
+}
+```
+
 ## Local Tools
 
 | Tool | File | Description |
@@ -77,7 +146,7 @@ Models come from the signed-in user's own setup (`providers.ts`, `ai/`):
 | `getWeather` | `tools/weather.ts` | Weather information lookup |
 | `convertUnits` | `tools/convert-units.ts` | Unit conversion |
 
-Tools are skipped entirely when `supportsTools === false` on the model config (e.g., models that don't support function calling).
+MCP remote tools are merged alongside these. Tools are skipped entirely when `supportsTools === false` on the model config (e.g., models that don't support function calling).
 
 ## Project Structure
 
@@ -89,10 +158,16 @@ packages/backend/
 │   ├── telemetry.ts       # Langfuse OTLP exporter, flush
 │   ├── routes/
 │   │   └── chat.ts        # POST /api/chat — orchestrates all subsystems
-│   └── tools/
-│       ├── index.ts       # Local tool registry
-│       ├── weather.ts     # getWeather tool
-│       └── convert-units.ts # convertUnits tool
+│   ├── tools/
+│   │   ├── index.ts       # Local tool registry
+│   │   ├── weather.ts     # getWeather tool
+│   │   └── convert-units.ts # convertUnits tool
+│   └── mcp/
+│       ├── config.ts      # MCP server list
+│       ├── index.ts       # loadMcpTools orchestrator
+│       ├── raw-loader.ts  # Streamable HTTP MCP client
+│       ├── ai-sdk-loader.ts # @ai-sdk/mcp client
+│       └── types.ts       # McpToolLoader interface
 ├── .dev.vars              # Local secrets (gitignored)
 ├── package.json
 ├── tsconfig.json
@@ -127,6 +202,7 @@ streamText() → @ai-sdk/otel → BasicTracerProvider → SimpleSpanProcessor
 | `VITE_CLERK_PUBLISHABLE_KEY` | Frontend | — | In `packages/frontend/.env.local`: the publishable key the frontend build uses |
 | `LANGFUSE_PUBLIC_KEY` | Yes | — | Langfuse telemetry |
 | `LANGFUSE_SECRET_KEY` | Yes | — | Langfuse telemetry |
+| `MCP_IMPL` | No | `raw` | MCP client implementation: `"raw"` or `"ai-sdk"` |
 | `OLLAMA_BASE_URL` | No | `http://localhost:11434` | Local-development fallback Ollama URL, for when a user has no saved Ollama host |
 
 ## Disabling Prompt/Completion Logging
@@ -154,3 +230,4 @@ streamText({
 | Token counts show 0 | Flush happening before stream completes | Ensure flush is in `onEnd` callback, not post-middleware |
 | Two disconnected traces per request | Workers native tracing enabled | Remove `[observability.traces]` from `wrangler.jsonc` |
 | Build error: cannot resolve OTel packages | Missing direct dependencies | Run `pnpm --filter backend add @opentelemetry/resources @opentelemetry/core` |
+| MCP server "X" unavailable | Server down or timed out (5s) | Check the server URL in `mcp/config.ts`; set `enabled: false` to skip |

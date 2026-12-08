@@ -1,6 +1,7 @@
 import { Outlet, createRootRoute, useLocation } from "@tanstack/react-router";
 import { UserButton, useAuth } from "@clerk/react";
 import { useEffect } from "react";
+import { ConnectionsMenu } from "@/components/connections-menu";
 import { signInUrl } from "@/lib/auth";
 import { ChatTitleProvider, useChatTitle } from "@/lib/chat-title";
 
@@ -18,7 +19,8 @@ function Header() {
           · {title}
         </span>
       )}
-      <div className="ml-auto shrink-0">
+      <div className="ml-auto flex shrink-0 items-center gap-2">
+        <ConnectionsMenu />
         <UserButton />
       </div>
     </header>

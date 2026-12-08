@@ -7,8 +7,8 @@
   // (default only from 2026-11-17), so Stop aborts the model call.
   "compatibility_flags": ["nodejs_compat", "enable_request_signal"],
 
-  // 8787 is left free for the course's issue-tracker MCP server. The Vite proxy
-  // points here.
+  // 8787 is reserved for the course's issue-tracker MCP server, which rejects any
+  // other Host. The Vite proxy points here.
   "dev": {
     "port": 8788
   },
@@ -25,9 +25,14 @@
   },
 
   "vars": {
-    // Overridden to "development" by `pnpm dev` (--var). Dev-only behavior keys off
-    // this, because wrangler dev rewrites the request host to the custom domain.
+    // Overridden to "development" by `pnpm dev` (--var). Dev-only behavior, such as
+    // issue-tracker dev tokens, keys off this, because wrangler dev rewrites the
+    // request host to the custom domain.
     "ENVIRONMENT": "production",
+    // The course's hosted issue tracker. `pnpm dev` points at the local tracker
+    // instead (--var).
+    "ISSUE_TRACKER_URL": "https://issue-tracker.course-projects.ai-web.dev/mcp",
+    "MCP_IMPL": "raw",
     // The website's AI settings page, where users connect their AI Gateway.
     "AI_SETTINGS_URL": "https://ai-web.dev"
   },

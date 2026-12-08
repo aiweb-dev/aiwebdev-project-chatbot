@@ -9,7 +9,7 @@ vi.mock("@clerk/backend", () => ({
     users: { getUser: async () => ({ publicMetadata: userMeta.public, privateMetadata: userMeta.private }) },
   }),
 }));
-vi.mock("../mcp", () => ({ loadMcpTools: async () => ({ tools: {}, close: async () => {} }) }));
+vi.mock("../mcp", () => ({ loadMcpTools: async () => ({ tools: {}, outcomes: [], close: async () => {} }) }));
 const makeTool = vi.hoisted(() => async () => {
   const { tool } = await import("ai");
   const { z } = await import("zod");
@@ -104,6 +104,33 @@ describe("POST /api/chat model and effort checks", () => {
     const res = await post({ messages: [userMessage], model: "openai/gpt-6-luna" });
     expect(res.status).toBe(400);
     expect(await res.json()).toEqual({ error: "Unknown model: openai/gpt-6-luna" });
+  });
+
+  it("400 when a model without tools would have to run an answered tool call", async () => {
+    userMeta.public = { aiProvider: "ollama", ollamaHost: "https://tunnel.example", ollamaModel: "tiny:1b" };
+    vi.stubGlobal(
+      "fetch",
+      async (url: string) =>
+        new Response(JSON.stringify(String(url).endsWith("/api/tags") ? { models: [{ name: "tiny:1b" }] } : { capabilities: ["completion"] }))
+    );
+    // An MCP confirmation the user answered, still to run.
+    const answered = {
+      id: "a1",
+      role: "assistant",
+      parts: [
+        {
+          type: "dynamic-tool",
+          toolName: "issue-tracker_delete_issue",
+          toolCallId: "tc1",
+          state: "approval-responded",
+          input: {},
+          approval: { id: "ap1", approved: true },
+        },
+      ],
+    };
+    const res = await post({ messages: [userMessage, answered], model: "ollama/tiny:1b" });
+    expect(res.status).toBe(400);
+    expect(((await res.json()) as { error: string }).error).toMatch(/can't use tools.*Pick a model that supports tools/);
   });
 
   it("treats an empty effort as the model's default", async () => {

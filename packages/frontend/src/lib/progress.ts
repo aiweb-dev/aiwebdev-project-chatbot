@@ -46,8 +46,11 @@ export function deriveProgress(status: ChatStatus, last: UIMessage | undefined):
 
   const { state } = part as { state: string };
   switch (state) {
+    case "approval-requested":
+      return null; // waiting on the user's card, not on the model
     case "input-streaming":
     case "input-available":
+    case "approval-responded":
       return { kind: "tool", toolName: toolNameOf(part) };
     default:
       return { kind: "working" }; // output arrived; the next step hasn't shown anything yet
