@@ -1,0 +1,98 @@
+import { describe, expect, it } from "vitest";
+import { catalog, defaultModelId, FALLBACK_MODEL, listModels, resolveEffort } from "./providers";
+import type { AISettings } from "./ai/settings";
+
+const gateway = { accountId: "a".repeat(32), gatewayId: "chat", token: "gw-token" };
+const settings = (over: Partial<AISettings> = {}): AISettings => ({
+  gateway,
+  provider: "gateway",
+  model: null,
+  ollamaHost: null,
+  ollamaModel: null,
+  ...over,
+});
+
+const find = async (id: string, s = settings()) => (await listModels(s)).find((m) => m.id === id)!;
+
+describe("catalog", () => {
+  it("includes the launch models", () => {
+    expect(Object.keys(catalog)).toEqual(
+      expect.arrayContaining(["openai/gpt-6-luna", "@cf/google/gemma-4-26b-a4b-it", "anthropic/claude-sonnet-5-5"])
+    );
+  });
+
+  it("lists nothing hosted without a gateway", async () => {
+    expect(await listModels(settings({ gateway: null }))).toEqual([]);
+  });
+
+  it("offers a model with no effort control", async () => {
+    const gemma = await find("@cf/google/gemma-4-26b-a4b-it");
+    expect(gemma.efforts).toEqual([]);
+  });
+});
+
+describe("effort → provider options", () => {
+  it("OpenAI: reasoningEffort of the same name, with a streamed reasoning summary", async () => {
+    const luna = await find("openai/gpt-6-luna");
+    expect(luna.options("low")).toEqual({ openai: { reasoningEffort: "low", reasoningSummary: "auto" } });
+    expect(luna.options("high")).toEqual({ openai: { reasoningEffort: "high", reasoningSummary: "auto" } });
+    expect(luna.sendReasoning).toBe(true);
+  });
+
+  it("Anthropic: summarized adaptive thinking with an effort", async () => {
+    for (const id of ["anthropic/claude-sonnet-5-5", "anthropic/claude-haiku-5-5"]) {
+      const model = await find(id);
+      expect(model.options("medium")).toEqual({
+        anthropic: { thinking: { type: "adaptive", display: "summarized" }, effort: "medium" },
+      });
+      expect(model.sendReasoning).toBe(true);
+    }
+  });
+
+  it("Anthropic off: Sonnet 5.5 can't disable thinking, so it takes between_tools; Haiku 5.5 disables it", async () => {
+    // Exact objects: between_tools takes no other field (display or effort is a 400).
+    expect((await find("anthropic/claude-sonnet-5-5")).options("off")).toEqual({
+      anthropic: { thinking: { type: "between_tools" } },
+    });
+    expect((await find("anthropic/claude-haiku-5-5")).options("off")).toEqual({
+      anthropic: { thinking: { type: "disabled" } },
+    });
+  });
+
+  it("Workers AI Gemma: no reasoning settings", async () => {
+    expect((await find("@cf/google/gemma-4-26b-a4b-it")).options("high")).toBeUndefined();
+  });
+
+  it("uses each model's default when none is requested, and rejects unsupported levels", async () => {
+    const luna = await find("openai/gpt-6-luna");
+    expect(resolveEffort(luna, undefined)).toEqual({ effort: "medium" });
+    expect(resolveEffort(luna, "high")).toEqual({ effort: "high" });
+    expect(resolveEffort(luna, "off")).toHaveProperty("error");
+    const gemma = await find("@cf/google/gemma-4-26b-a4b-it");
+    expect(resolveEffort(gemma, undefined)).toEqual({ effort: undefined });
+    expect(resolveEffort(gemma, "low")).toHaveProperty("error");
+  });
+});
+
+describe("the user's saved model", () => {
+  it("is offered when uncatalogued: tools on, no efforts", async () => {
+    const model = await find("groq/llama-4-scout", settings({ model: "groq/llama-4-scout" }));
+    expect(model).toMatchObject({ supportsTools: true, efforts: [] });
+    expect(model.options("high")).toBeUndefined();
+  });
+
+  it("isn't duplicated when it's in the catalog", async () => {
+    const all = await listModels(settings({ model: "openai/gpt-6-luna" }));
+    expect(all.filter((m) => m.id === "openai/gpt-6-luna")).toHaveLength(1);
+  });
+});
+
+describe("defaultModelId", () => {
+  it("uses the saved gateway model", () => {
+    expect(defaultModelId(settings({ model: "anthropic/claude-sonnet-5-5" }))).toBe("anthropic/claude-sonnet-5-5");
+  });
+
+  it("uses the Workers AI Gemma model when nothing is saved", () => {
+    expect(defaultModelId(settings())).toBe(FALLBACK_MODEL);
+  });
+});

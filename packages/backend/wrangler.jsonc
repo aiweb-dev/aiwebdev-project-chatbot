@@ -24,6 +24,14 @@
     "run_worker_first": ["/api/*"]
   },
 
+  "vars": {
+    // Overridden to "development" by `pnpm dev` (--var). Dev-only behavior keys off
+    // this, because wrangler dev rewrites the request host to the custom domain.
+    "ENVIRONMENT": "production",
+    // The website's AI settings page, where users connect their AI Gateway.
+    "AI_SETTINGS_URL": "https://ai-web.dev"
+  },
+
   "observability": {
     "enabled": true
   }

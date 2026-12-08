@@ -1,5 +1,21 @@
 export type AppEnv = {
   Bindings: {
-    OPENAI_API_KEY: string;
+    /** "development" under `pnpm dev` (set by the dev script); anything else counts as production */
+    ENVIRONMENT?: string;
+    /** Clerk secret key of this deployment's instance (secret) */
+    CLERK_SECRET_KEY: string;
+    /** Clerk publishable key of the same instance (wrangler.jsonc vars; .dev.vars points it at the dev instance) */
+    CLERK_PUBLISHABLE_KEY: string;
+    /** The website's AI settings page, where users connect a gateway (wrangler.jsonc vars) */
+    AI_SETTINGS_URL?: string;
+    /** Development only: gateway for a user whose Clerk metadata has none (see ai/settings.ts) */
+    AI_GATEWAY_ACCOUNT_ID?: string;
+    AI_GATEWAY_ID?: string;
+    AI_GATEWAY_TOKEN?: string;
+    AI_MODEL?: string;
+  };
+  Variables: {
+    /** The signed-in Clerk user (set by auth/clerk.ts) */
+    userId: string;
   };
 };

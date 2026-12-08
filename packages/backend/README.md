@@ -6,6 +6,7 @@ Hono + Cloudflare Workers backend with AI SDK v7. The sections below cover what 
 
 - [Node.js](https://nodejs.org/) v22+ (see `.nvmrc`)
 - [pnpm](https://pnpm.io/)
+- A [Cloudflare account](https://dash.cloudflare.com/sign-up)
 - An [OpenAI API key](https://platform.openai.com/api-keys)
 
 ## Local Development
@@ -26,7 +27,9 @@ Copy the example file to `packages/backend/.dev.vars` (gitignored) and fill in y
 cp .dev.vars.example .dev.vars
 ```
 
-`.dev.vars.example` lists every variable the backend reads, with comments. At minimum set `OPENAI_API_KEY`.
+`.dev.vars.example` lists every variable the backend reads, with comments. At minimum set `CLERK_SECRET_KEY` and `CLERK_PUBLISHABLE_KEY` (your Clerk **development** instance, the same one the course website uses). The frontend needs `VITE_CLERK_PUBLISHABLE_KEY` in `packages/frontend/.env.local` (see `.env.example` there).
+
+Hosted models run on **your own Cloudflare AI Gateway**, not on keys held by the app. Connect it once in **AI settings** on the course website (account id, gateway id and a gateway token); the chatbot reads it from your Clerk account, so there is no `OPENAI_API_KEY` or gateway token to configure here. You sign in to the chatbot with the same Clerk account. For local development, create a user on the development instance and save its AI settings through the website running against that instance.
 
 ### 3. Start the dev server
 
@@ -48,9 +51,14 @@ curl -X POST http://localhost:8788/api/chat \
 
 | Route | Method | Description |
 |-------|--------|-------------|
-| `POST /api/chat` | POST | Accepts `{ messages }`, streams back via AI SDK UIMessageStream |
+| `POST /api/chat` | POST | Accepts `{ id?, messages, model?, effort? }`, streams back via AI SDK UIMessageStream. 400 for an unknown model or unsupported effort, 409 `no_models` when the user has nothing to chat with |
+| `GET /api/models` | GET | The signed-in user's available models (id, name, provider, tools, effort levels, details), the default model, whether a gateway is connected and the AI settings URL. Never the token |
 
-The route calls `gpt-6-luna` through the OpenAI provider.
+Models come from the signed-in user's own setup (`providers.ts`, `ai/`):
+
+- **Gateway models** use the gateway saved in the user's Clerk account. Ids follow the gateway's naming: `openai/gpt-6-luna`, `anthropic/claude-sonnet-5-5`, `@cf/google/gemma-4-26b-a4b-it`. Known vendors are called through their native gateway endpoints (so reasoning effort and thinking apply); other `provider/model` ids use the provider-neutral route. The catalog (`catalog` in `providers.ts`) lists display name and effort levels; to add a hosted model, add an entry. The user's saved model is always offered, even uncatalogued.
+- **Default model** when a request names none: the user's saved gateway model, else `@cf/google/gemma-4-26b-a4b-it`.
+- **Effort** (`off`, `low`, `medium`, `high`) maps to each provider's own setting: OpenAI `reasoningEffort`, Anthropic adaptive thinking plus `effort`.
 
 ## Project Structure
 
@@ -58,6 +66,7 @@ The route calls `gpt-6-luna` through the OpenAI provider.
 packages/backend/
 ├── src/
 │   ├── index.ts           # Hono app entry point
+│   ├── providers.ts       # Model registry (OpenAI)
 │   └── routes/
 │       └── chat.ts        # POST /api/chat — orchestrates all subsystems
 ├── .dev.vars              # Local secrets (gitignored)
@@ -70,4 +79,7 @@ packages/backend/
 
 | Variable | Required | Default | Purpose |
 |----------|----------|---------|---------|
-| `OPENAI_API_KEY` | Yes | — | OpenAI model |
+| `CLERK_SECRET_KEY` | Yes | — | Clerk instance secret key (dev instance locally; a Worker secret when deployed) |
+| `CLERK_PUBLISHABLE_KEY` | Yes | `wrangler.jsonc` vars | Clerk publishable key of the same instance; `.dev.vars` overrides it locally |
+| `AI_SETTINGS_URL` | No | `wrangler.jsonc` vars | The website's AI settings page, linked from reconnect and setup messages |
+| `VITE_CLERK_PUBLISHABLE_KEY` | Frontend | — | In `packages/frontend/.env.local`: the publishable key the frontend build uses |

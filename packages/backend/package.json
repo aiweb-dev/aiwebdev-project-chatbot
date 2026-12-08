@@ -2,19 +2,24 @@
   "name": "backend",
   "private": true,
   "scripts": {
-    "dev": "mkdir -p ../frontend/dist && wrangler dev",
+    "dev": "mkdir -p ../frontend/dist && wrangler dev --var ENVIRONMENT:development",
     "build": "wrangler deploy --dry-run --outdir dist",
+    "test": "vitest run",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@ai-sdk/openai": "^4.0.102",
-    "ai": "^7.0.153",
+    "@ai-sdk/anthropic": "^4.0.115",
+    "@ai-sdk/openai": "^4.0.130",
+    "@ai-sdk/openai-compatible": "^3.0.100",
+    "@clerk/backend": "^3.36.2",
+    "ai": "^7.1.1",
     "hono": "^4.12.31",
     "zod": "^4.6.5"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20260721.1",
     "typescript": "^7.0.2",
+    "vitest": "^5.0.3",
     "wrangler": "^4.112.0"
   }
 }

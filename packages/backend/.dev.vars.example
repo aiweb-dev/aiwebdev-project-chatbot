@@ -5,6 +5,24 @@
 # with `wrangler secret put <NAME>` instead.
 
 # --- Required ---------------------------------------------------------------
+# Hosted models run on each signed-in user's own AI Gateway (saved on the course
+# website), so the app holds no OpenAI key or gateway token.
 
-# OpenAI: the chat model
-OPENAI_API_KEY=sk-your-openai-key
+# Clerk, the development instance shared with the website. Sign-in is required
+# for every /api route. Keys: Clerk dashboard → API keys.
+CLERK_SECRET_KEY=sk_test_your-clerk-secret-key
+CLERK_PUBLISHABLE_KEY=pk_test_your-clerk-publishable-key
+
+# --- Optional ---------------------------------------------------------------
+
+# `pnpm dev` already passes this with --var. Set it here too if you run
+# `wrangler dev` directly (e.g. in CI).
+ENVIRONMENT=development
+# Your AI Gateway for local development, for when your Clerk user has no gateway
+# saved in its metadata (for example, you use your own Clerk app). Metadata that
+# exists wins, and these are ignored unless ENVIRONMENT=development.
+# AI_GATEWAY_ACCOUNT_ID=       # 32-character Cloudflare account id
+# AI_GATEWAY_ID=default
+# AI_GATEWAY_TOKEN=            # a token with the AI Gateway Run permission
+# AI_MODEL=openai/gpt-6-luna   # optional default model
+
