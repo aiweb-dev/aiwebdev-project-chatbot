@@ -17,7 +17,7 @@ const makeTool = vi.hoisted(() => async () => {
 });
 vi.mock("../tools", async () => {
   const dummy = await makeTool();
-  return { tools: {} };
+  return { tools: {}, createExecuteCodeTool: () => dummy };
 });
 vi.mock("../skills", async () => ({ loadSkill: await makeTool(), buildSkillsPrompt: () => "" }));
 

@@ -44,3 +44,8 @@ MCP_IMPL=raw
 
 # Ollama URL: local-development fallback when your user has no saved Ollama host
 OLLAMA_BASE_URL=http://localhost:11434
+
+# Code execution sandbox: "e2b", "cloudflare", or empty for the stub
+SANDBOX_PROVIDER=
+# Required when SANDBOX_PROVIDER=e2b
+E2B_API_KEY=

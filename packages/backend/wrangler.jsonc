@@ -33,6 +33,9 @@
     // instead (--var).
     "ISSUE_TRACKER_URL": "https://issue-tracker.course-projects.ai-web.dev/mcp",
     "MCP_IMPL": "raw",
+    // Set to "e2b" or "cloudflare" to enable real sandbox execution (default: stub)
+    // "e2b" requires the E2B_API_KEY secret.
+    "SANDBOX_PROVIDER": "e2b",
     // The website's AI settings page, where users connect their AI Gateway.
     "AI_SETTINGS_URL": "https://ai-web.dev"
   },
