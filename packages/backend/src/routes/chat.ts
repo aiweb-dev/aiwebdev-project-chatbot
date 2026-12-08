@@ -3,6 +3,7 @@ import {
   convertToModelMessages,
   createUIMessageStream,
   createUIMessageStreamResponse,
+  isStepCount,
   streamText,
   toUIMessageStream,
   type UIMessage,
@@ -12,6 +13,7 @@ import { mapGatewayError } from "../ai/gateway";
 import { evictAISettings } from "../ai/settings";
 import { isEffort } from "../ai/types";
 import { customModel, loadUserModels } from "../providers";
+import { tools } from "../tools";
 import { buildSystemPrompt, SYSTEM_PROMPT_VERSION } from "../prompts/system";
 import { flushTelemetry } from "../telemetry";
 import { errorMessage, requestLog } from "../logging";
@@ -51,6 +53,7 @@ chat.post("/chat", async (c) => {
   }
   const chatId = typeof rawChatId === "string" && rawChatId.length <= 200 ? rawChatId : undefined;
   log.set({ chat: { ...(chatId && { id: chatId }), model: modelId, ...(effort && { effort }) } });
+  const supportsTools = config.supportsTools;
 
   // Fires when the client stops the reply or goes away (`enable_request_signal`).
   // Generation stops with it.
@@ -83,6 +86,10 @@ chat.post("/chat", async (c) => {
     messages: modelMessages,
     providerOptions: config.options(effort),
     abortSignal,
+    ...(supportsTools && {
+      tools,
+      stopWhen: isStepCount(5),
+    }),
     runtimeContext,
     telemetry,
     onEnd() {

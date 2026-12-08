@@ -65,10 +65,19 @@ After a successful request, check your [Langfuse dashboard](https://us.cloud.lan
 
 Models come from the signed-in user's own setup (`providers.ts`, `ai/`):
 
-- **Gateway models** use the gateway saved in the user's Clerk account. Ids follow the gateway's naming: `openai/gpt-6-luna`, `anthropic/claude-sonnet-5-5`, `@cf/google/gemma-4-26b-a4b-it`. Known vendors are called through their native gateway endpoints (so reasoning effort and thinking apply); other `provider/model` ids use the provider-neutral route. The catalog (`catalog` in `providers.ts`) lists display name and effort levels; to add a hosted model, add an entry. The user's saved model is always offered, even uncatalogued.
+- **Gateway models** use the gateway saved in the user's Clerk account. Ids follow the gateway's naming: `openai/gpt-6-luna`, `anthropic/claude-sonnet-5-5`, `@cf/google/gemma-4-26b-a4b-it`. Known vendors are called through their native gateway endpoints (so reasoning effort and thinking apply); other `provider/model` ids use the provider-neutral route. The catalog (`catalog` in `providers.ts`) lists display name, tool support, effort levels; to add a hosted model, add an entry. The user's saved model is always offered, even uncatalogued.
 - **Ollama models** (`ollama/<name>`) are discovered from the user's Ollama host (`ai/ollama.ts`; locally it falls back to `OLLAMA_BASE_URL`). Thinking models offer `off` and `high`.
 - **Default model** when a request names none: the user's Ollama model if Ollama is their active backend and available, else their saved gateway model, else `@cf/google/gemma-4-26b-a4b-it`.
 - **Effort** (`off`, `low`, `medium`, `high`) maps to each provider's own setting: OpenAI `reasoningEffort`, Anthropic adaptive thinking plus `effort`, Ollama `think`.
+
+## Local Tools
+
+| Tool | File | Description |
+|------|------|-------------|
+| `getWeather` | `tools/weather.ts` | Weather information lookup |
+| `convertUnits` | `tools/convert-units.ts` | Unit conversion |
+
+Tools are skipped entirely when `supportsTools === false` on the model config (e.g., models that don't support function calling).
 
 ## Project Structure
 
@@ -78,8 +87,12 @@ packages/backend/
 │   ├── index.ts           # Hono app entry point
 │   ├── providers.ts       # Model registry (OpenAI, Ollama)
 │   ├── telemetry.ts       # Langfuse OTLP exporter, flush
-│   └── routes/
-│       └── chat.ts        # POST /api/chat — orchestrates all subsystems
+│   ├── routes/
+│   │   └── chat.ts        # POST /api/chat — orchestrates all subsystems
+│   └── tools/
+│       ├── index.ts       # Local tool registry
+│       ├── weather.ts     # getWeather tool
+│       └── convert-units.ts # convertUnits tool
 ├── .dev.vars              # Local secrets (gitignored)
 ├── package.json
 ├── tsconfig.json

@@ -9,6 +9,16 @@ vi.mock("@clerk/backend", () => ({
     users: { getUser: async () => ({ publicMetadata: userMeta.public, privateMetadata: userMeta.private }) },
   }),
 }));
+vi.mock("../mcp", () => ({ loadMcpTools: async () => ({ tools: {}, close: async () => {} }) }));
+const makeTool = vi.hoisted(() => async () => {
+  const { tool } = await import("ai");
+  const { z } = await import("zod");
+  return tool({ description: "stub", inputSchema: z.object({}), execute: async () => "ok" });
+});
+vi.mock("../tools", async () => {
+  const dummy = await makeTool();
+  return { tools: {} };
+});
 
 const { default: chatRoutes } = await import("./chat");
 const { default: modelsRoutes } = await import("./models");

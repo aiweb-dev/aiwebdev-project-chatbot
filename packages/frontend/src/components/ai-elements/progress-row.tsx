@@ -1,6 +1,6 @@
 import { Trace, TraceIcon, TraceLine, TraceTitle } from "@/components/ui/trace";
 import { progressLabel, type Progress } from "@/lib/progress";
-import { BrainIcon, LoaderCircleIcon } from "lucide-react";
+import { BrainIcon, LoaderCircleIcon, WrenchIcon } from "lucide-react";
 
 /**
  * The live row under the conversation while a reply is in flight and nothing
@@ -16,6 +16,8 @@ export function ProgressRow({ progress }: { progress: Progress | null }) {
             <TraceIcon>
               {progress.kind === "thinking" ? (
                 <BrainIcon />
+              ) : progress.kind === "tool" ? (
+                <WrenchIcon />
               ) : (
                 <LoaderCircleIcon className="motion-safe:animate-spin" />
               )}

@@ -50,16 +50,51 @@ import {
   ModelSelectorName,
   ModelSelectorTrigger,
 } from "@/components/ai-elements/model-selector";
+import type { ToolPart } from "@/components/ai-elements/tool";
 import { MessageScrollerItem } from "@/components/ui/message-scroller";
 import { BoxIcon, MessageSquareIcon, SquareIcon } from "lucide-react";
 import { TraceIcon, TraceLine, TraceTitle } from "@/components/ui/trace";
-import { afterStop } from "@/lib/stop";
+import { afterStop, STOPPED_TOOL_ERROR } from "@/lib/stop";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Suggestions } from "@/components/ai-elements/suggestions";
 import { ProgressRow } from "@/components/ai-elements/progress-row";
 import { deriveProgress } from "@/lib/progress";
 import { useChatTitle } from "@/lib/chat-title";
+import {
+  Tool as ToolDisplay,
+  ToolContent,
+  ToolHeader,
+  ToolInput,
+  ToolOutput,
+} from "@/components/ai-elements/tool";
 
+function ToolInvocation({ part }: { part: ToolPart }) {
+  const [open, setOpen] = useState(false);
+  // A call closed by Stop stays collapsed: there's no result to show.
+  const stopped = part.state === "output-error" && part.errorText === STOPPED_TOOL_ERROR;
+  useEffect(() => {
+    if (part.state === "output-available" || (part.state === "output-error" && !stopped)) {
+      setOpen(true);
+    }
+  }, [part.state, stopped]);
+
+  return (
+    <ToolDisplay open={open} onOpenChange={setOpen}>
+      {part.type === "dynamic-tool" ? (
+        <ToolHeader type={part.type} state={part.state} toolName={part.toolName} stopped={stopped} />
+      ) : (
+        <ToolHeader type={part.type} state={part.state} stopped={stopped} />
+      )}
+      <ToolContent>
+        <ToolInput input={part.input} />
+        <ToolOutput
+          output={part.state === "output-available" ? part.output : undefined}
+          errorText={part.state === "output-error" ? part.errorText : undefined}
+        />
+      </ToolContent>
+    </ToolDisplay>
+  );
+}
 
 /** Sent by the backend after each answer (packages/backend/src/structured/followups.ts). */
 type Followups = { suggestions: string[]; title?: string };
@@ -166,7 +201,8 @@ function ChatPage() {
   // Replies the user stopped on this page; each gets a "Stopped" marker.
   const [stoppedIds, setStoppedIds] = useState<ReadonlySet<string>>(() => new Set());
   // Stop ends the request, which aborts generation on the server too. A reply
-  // that showed nothing yet is dropped.
+  // that showed nothing yet is dropped, and a cut-off tool call is closed as
+  // stopped (design D4).
   const handleStop = async () => {
     await stop();
     let stoppedId: string | undefined;
@@ -255,6 +291,11 @@ function ChatPage() {
                       if (part.type === "text") {
                         return (
                           <MessageResponse key={i}>{part.text}</MessageResponse>
+                        );
+                      }
+                      if (part.type.startsWith("tool-")) {
+                        return (
+                          <ToolInvocation key={i} part={part as ToolPart} />
                         );
                       }
                       return null;
