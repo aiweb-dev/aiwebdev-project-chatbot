@@ -6,6 +6,7 @@ import {
   isStepCount,
   streamText,
   toUIMessageStream,
+  wrapLanguageModel,
   type ToolSet,
   type UIMessage,
 } from "ai";
@@ -21,6 +22,7 @@ import { loadSkill } from "../skills";
 import { buildSystemPrompt, SYSTEM_PROMPT_VERSION } from "../prompts/system";
 import { flushTelemetry } from "../telemetry";
 import { errorMessage, requestLog } from "../logging";
+import { createGuardrails } from "../guardrails";
 import { generateFollowups, isFirstExchange } from "../structured/followups";
 
 const chat = new Hono<AppEnv>();
@@ -112,7 +114,18 @@ chat.post("/chat", async (c) => {
     return new Response(null, { status: 499 });
   }
 
-  const model = config.create();
+  const baseModel = config.create();
+  // Each call gets its own guardrail instance: the middleware tracks which
+  // messages it has already checked.
+  const guarded = () => {
+    const guardrails = createGuardrails(c.env, settings.gateway, log);
+    return guardrails
+      ? wrapLanguageModel({
+          model: baseModel as Parameters<typeof wrapLanguageModel>[0]["model"],
+          middleware: guardrails,
+        })
+      : baseModel;
+  };
   const modelMessages = await convertToModelMessages(messages);
 
   // One telemetry context for every model call behind this message, so the
@@ -130,7 +143,7 @@ chat.post("/chat", async (c) => {
   };
 
   const result = streamText({
-    model,
+    model: guarded(),
     system: buildSystemPrompt(),
     messages: modelMessages,
     providerOptions: config.options(effort),
@@ -212,7 +225,7 @@ chat.post("/chat", async (c) => {
       }
       const withTitle = isFirstExchange(messages);
       const followups = await generateFollowups({
-        model,
+        model: guarded(),
         messages: [...modelMessages, ...answer],
         withTitle,
         abortSignal,

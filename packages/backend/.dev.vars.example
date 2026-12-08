@@ -42,7 +42,11 @@ LANGFUSE_BASE_URL=https://us.cloud.langfuse.com
 # MCP client implementation: "raw" (default) or "ai-sdk"
 MCP_IMPL=raw
 
-# Ollama URL: local-development fallback when your user has no saved Ollama host
+# Guardrail tier: simple | local | cloud | none
+# "local" needs Ollama running with llama-guard3
+GUARDRAIL_TIER=simple
+
+# Ollama URL for the gemma4:12b model and the "local" guardrail tier
 OLLAMA_BASE_URL=http://localhost:11434
 
 # Code execution sandbox: "e2b", "cloudflare", or empty for the stub

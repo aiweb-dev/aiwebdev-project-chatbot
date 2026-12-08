@@ -36,6 +36,8 @@
     // Set to "e2b" or "cloudflare" to enable real sandbox execution (default: stub)
     // "e2b" requires the E2B_API_KEY secret.
     "SANDBOX_PROVIDER": "e2b",
+    // "local" cannot work when deployed (no Ollama at the edge). .dev.vars overrides this locally.
+    "GUARDRAIL_TIER": "simple",
     // The website's AI settings page, where users connect their AI Gateway.
     "AI_SETTINGS_URL": "https://ai-web.dev"
   },
@@ -52,6 +54,11 @@
   "d1_databases": [
     { "binding": "DB", "database_name": "chatbot", "migrations_dir": "migrations" }
   ],
+
+  // Workers AI binding for cloud guardrail tier (Llama Guard)
+  "ai": {
+    "binding": "AI"
+  },
 
   // Each /api request writes its own record (src/logging.ts), so Cloudflare's
   // automatic per-request invocation log would only duplicate it.
