@@ -38,6 +38,21 @@ Models that report thinking support offer **Thinking off** and **High effort**. 
 
 Press `Ctrl+C` in the terminal running `cloudflared`. The URL stops working immediately, and your Ollama models disappear from the picker within a minute.
 
+## How the chatbot uses your host
+
+- **Discovery:** the Worker reads your saved host from your account, then calls `GET <host>/api/tags` for the list and `POST <host>/api/show` for each model, all under one 3-second timeout. Only `http` and `https` hosts are accepted. An unreachable host just means no Ollama models; everything else keeps working.
+- **Caching:** the answer is cached for 60 seconds per host, in each Worker instance. After starting or stopping Ollama, or changing your saved host, the picker can take up to a minute to catch up.
+- **Ids:** Ollama models appear as `ollama/<name>`. They have no price, so the cost meter shows "cost unknown" for them, never free.
+- **Default model:** if Ollama is your active backend in your AI settings and it's reachable, your saved Ollama model is the chatbot's default. Otherwise the default is your saved gateway model.
+- **Not your gateway:** requests to Ollama go straight from the Worker to your tunnel URL. They don't pass through your AI Gateway, so they don't appear in its logs and aren't cached there.
+- **The `local` guardrail tier is separate:** `GUARDRAIL_TIER=local` still uses the operator's `OLLAMA_BASE_URL`, not your saved host. The deployed app uses the `simple` tier.
+
+## What your models can do
+
+- **Tools:** only models that report tool support can call tools (docs search, issue tracker, code execution). Others can chat, with no tools.
+- **Thinking:** models that report thinking support offer **Thinking off** and **High effort**. The Ollama provider only accepts a boolean `think`, so named levels such as low or medium aren't offered, whatever levels Ollama reports.
+- **Size and quantization** show in the picker's hover card.
+
 ## Security: read this
 
 **Anyone who has the tunnel URL can use your Ollama.** There's no login on it. Quick tunnels get a new random URL each time and last only while the command runs, which is why they're the recommended option. Don't share the URL, don't leave the tunnel running when you're not using it, and don't post it in screenshots or issues.
