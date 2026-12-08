@@ -1,3 +1,11 @@
+import { apiFetch } from "@/lib/auth";
+import { LOGO_PROVIDER, MODEL_GROUPS, useModels, type Effort, type ModelInfo } from "@/lib/models";
+import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import { createFileRoute } from "@tanstack/react-router";
 import { useChat } from "@ai-sdk/react";
 import {
@@ -27,6 +35,11 @@ import {
   PromptInputBody,
   PromptInputFooter,
   PromptInputProvider,
+  PromptInputSelect,
+  PromptInputSelectContent,
+  PromptInputSelectItem,
+  PromptInputSelectTrigger,
+  PromptInputSelectValue,
   PromptInputSubmit,
   PromptInputTextarea,
   PromptInputTools,
@@ -49,7 +62,7 @@ import {
   SandboxHeader,
   SandboxTabs,
 } from "@/components/ai-elements/sandbox";
-import { MessageSquareIcon } from "lucide-react";
+import { BoxIcon, MessageSquareIcon } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Confirmation } from "@/components/ai-elements/confirmation";
 import { BugReportCard } from "@/components/ai-elements/bug-report-card";
@@ -62,14 +75,6 @@ import {
   ToolInput,
   ToolOutput,
 } from "@/components/ai-elements/tool";
-
-const models = [
-  { id: "gpt-6-luna", name: "GPT-6 Luna", provider: "openai" as const },
-  // Ollama runs on localhost — only offer it in dev builds
-  ...(import.meta.env.DEV
-    ? [{ id: "gemma4:12b", name: "Gemma 4 12B", provider: "google" as const }]
-    : []),
-];
 
 function ToolInvocation({ part }: { part: ToolPart }) {
   const [open, setOpen] = useState(false);
@@ -123,6 +128,7 @@ function elicitationFor(message: ChatMessage, toolCallId: string): McpElicitatio
 function errorText(error: Error): string {
   try {
     const { error: message } = JSON.parse(error.message) as { error?: string };
+    if (message === "no_models") return "No models are set up yet. Connect your AI Gateway in your AI settings.";
     if (message) return message;
   } catch {
     // not JSON: a network or stream error
@@ -136,7 +142,7 @@ const isAwaitingApproval = (message: ChatMessage | undefined) =>
 export const Route = createFileRoute("/c/$chatId")({
   // A chat that was never answered isn't saved yet: open it empty.
   loader: async ({ params }): Promise<{ messages: ChatMessage[] }> => {
-    const res = await fetch(`/api/chats/${encodeURIComponent(params.chatId)}`);
+    const res = await apiFetch(`/api/chats/${encodeURIComponent(params.chatId)}`);
     if (res.status === 404) return { messages: [] };
     if (!res.ok) throw new Error(`Couldn't load the conversation (HTTP ${res.status})`);
     return res.json();
@@ -147,6 +153,40 @@ export const Route = createFileRoute("/c/$chatId")({
   component: ChatRoute,
 });
 
+function ProviderLogo({ model }: { model: ModelInfo }) {
+  const logo = LOGO_PROVIDER[model.provider as keyof typeof LOGO_PROVIDER];
+  return logo ? <ModelSelectorLogo provider={logo} /> : <BoxIcon className="size-3.5" aria-hidden />;
+}
+
+/** Size, quantization and capabilities of a local model, on hover. */
+function OllamaDetails({ model }: { model: ModelInfo }) {
+  return (
+    <HoverCard openDelay={150}>
+      <HoverCardTrigger asChild>
+        <span className="ml-auto text-xs text-muted-foreground">{model.details?.parameterSize ?? "local"}</span>
+      </HoverCardTrigger>
+      <HoverCardContent side="right" className="space-y-2 text-sm">
+        <p className="font-medium">{model.name}</p>
+        <p className="text-muted-foreground">
+          {[model.details?.parameterSize, model.details?.quantization].filter(Boolean).join(" · ") || "Details unavailable"}
+        </p>
+        <div className="flex flex-wrap gap-1">
+          <Badge variant={model.supportsTools ? "default" : "secondary"}>{model.supportsTools ? "Tools" : "No tools"}</Badge>
+          {model.efforts.length > 0 && <Badge variant="outline">Thinking</Badge>}
+        </div>
+      </HoverCardContent>
+    </HoverCard>
+  );
+}
+
+/** What the picker shows for an id typed in by hand (the backend treats it like an uncatalogued saved model). */
+function customModelInfo(id: string): ModelInfo {
+  const provider = id.startsWith("openai/") ? "openai" : id.startsWith("anthropic/") ? "anthropic" : id.startsWith("@cf/") ? "workers-ai" : "gateway";
+  return { id, name: id, provider, source: "gateway", supportsTools: true, efforts: [], defaultEffort: null, details: null };
+}
+
+const MODEL_ID = /^[A-Za-z0-9._:/@-]{1,100}$/;
+
 function ChatRoute() {
   const { chatId } = Route.useParams();
   const { messages } = Route.useLoaderData();
@@ -155,18 +195,41 @@ function ChatRoute() {
 }
 
 function ChatPage({ id, initialMessages }: { id: string; initialMessages: ChatMessage[] }) {
-  const [model, setModel] = useState(models[0].id);
-  // The model rides on the transport, not on each sendMessage call, so the
-  // automatic resend after a confirmation uses the same model.
+  const modelsState = useModels();
+  const available = modelsState.status === "ready" ? modelsState.data : null;
+  const [pickedModel, setPickedModel] = useState<string | null>(null);
+  const [pickedEfforts, setPickedEfforts] = useState<Record<string, Effort>>({});
+  // A model id the user typed in: the backend sends it through their gateway as is.
+  const [customId, setCustomId] = useState<string | null>(null);
+  const [customOpen, setCustomOpen] = useState(false);
+  const [customDraft, setCustomDraft] = useState("");
+  // The dialog opens once the menu has finished closing; opening both at once
+  // makes them fight over focus and the page's scroll lock.
+  const openCustomAfterMenu = useRef(false);
+  const customModel: ModelInfo | null = customId ? customModelInfo(customId) : null;
+  const selectedModel: ModelInfo | undefined =
+    available?.models.find((m) => m.id === (pickedModel ?? available.defaultModel)) ??
+    (customModel && customModel.id === pickedModel ? customModel : undefined) ??
+    available?.models[0];
+  const model = selectedModel?.id;
+  // A model without effort control sends none; otherwise the user's pick, else its default.
+  const picked = selectedModel && pickedEfforts[selectedModel.id];
+  const effort = selectedModel?.efforts.length
+    ? ((picked && selectedModel.efforts.includes(picked) ? picked : undefined) ?? selectedModel.defaultEffort ?? undefined)
+    : undefined;
+  // Model and effort ride on the transport, not on each sendMessage call, so
+  // the automatic resend after a confirmation uses the same ones.
   const modelRef = useRef(model);
   modelRef.current = model;
+  const effortRef = useRef(effort);
+  effortRef.current = effort;
   const [transport] = useState(
     () =>
-      // Same-origin request: the Cloudflare Access session cookie goes along
-      // automatically, so no auth header is needed.
+      // Same-origin request: the Clerk session cookie goes along automatically.
       new DefaultChatTransport<ChatMessage>({
         api: "/api/chat",
-        body: () => ({ model: modelRef.current }),
+        fetch: apiFetch,
+        body: () => ({ model: modelRef.current, effort: effortRef.current }),
       })
   );
   const { messages, sendMessage, status, error, addToolApprovalResponse } = useChat<ChatMessage>({
@@ -179,12 +242,12 @@ function ChatPage({ id, initialMessages }: { id: string; initialMessages: ChatMe
   });
   const { setTitle, setUsage, refreshChats } = useChatSession();
 
-  const selectedModel = models.find((m) => m.id === model) ?? models[0];
-
   const send = (text: string) => {
     sendMessage({ text });
   };
-  const handleSubmit = (message: { text: string }) => send(message.text);
+  const handleSubmit = (message: { text: string }) => {
+    if (selectedModel) send(message.text);
+  };
 
   // The title only arrives with the first answer; later answers never replace it.
   const title = useMemo(() => {
@@ -231,7 +294,20 @@ function ChatPage({ id, initialMessages }: { id: string; initialMessages: ChatMe
       <Conversation className="flex-1 min-h-0">
         {/* pr-16 keeps user bubbles clear of the floating download button */}
         <ConversationContent className="pr-16">
-          {messages.length === 0 ? (
+          {messages.length === 0 && available && available.models.length === 0 ? (
+            <ConversationEmptyState
+              className="flex-1"
+              title="Connect your AI Gateway"
+              description="Team Assistant runs on your own Cloudflare AI Gateway. Save it in your AI settings on the course website, then reload this page."
+              icon={<MessageSquareIcon className="size-8" />}
+            >
+              {available.setupUrl && (
+                <a className="text-sm underline underline-offset-4" href={available.setupUrl} target="_blank" rel="noreferrer">
+                  Open AI settings
+                </a>
+              )}
+            </ConversationEmptyState>
+          ) : messages.length === 0 ? (
             <ConversationEmptyState
               className="flex-1"
               title="What can I help you with?"
@@ -356,6 +432,42 @@ function ChatPage({ id, initialMessages }: { id: string; initialMessages: ChatMe
         )}
       </Conversation>
 
+      <Dialog open={customOpen} onOpenChange={setCustomOpen}>
+        <DialogContent>
+          <form
+            onSubmit={(event) => {
+              event.preventDefault();
+              const id = customDraft.trim();
+              if (!MODEL_ID.test(id)) return;
+              setCustomId(id);
+              setPickedModel(id);
+              setCustomOpen(false);
+            }}
+          >
+            <DialogHeader>
+              <DialogTitle>Use another model</DialogTitle>
+              <DialogDescription>
+                Any model your AI Gateway can reach, for example <code>@cf/meta/llama-3.3-70b-instruct-fp8-fast</code> (Workers AI),{" "}
+                <code>openai/…</code> or <code>anthropic/…</code>. Your gateway answers if the id doesn't exist.
+              </DialogDescription>
+            </DialogHeader>
+            <Input
+              autoFocus
+              value={customDraft}
+              onChange={(event) => setCustomDraft(event.target.value)}
+              placeholder="@cf/meta/llama-3.3-70b-instruct-fp8-fast"
+              aria-label="Model id"
+              className="my-4"
+            />
+            <DialogFooter>
+              <Button type="submit" disabled={!MODEL_ID.test(customDraft.trim())}>
+                Use this model
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
       <PromptInputProvider>
         <PromptInput onSubmit={handleSubmit} className="border-t p-4">
           <PromptInputBody>
@@ -363,31 +475,79 @@ function ChatPage({ id, initialMessages }: { id: string; initialMessages: ChatMe
           </PromptInputBody>
           <PromptInputFooter>
             <PromptInputTools>
-              <ModelSelector>
-                <ModelSelectorTrigger>
-                  <button
-                    type="button"
-                    className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+              {available && selectedModel && (
+                <ModelSelector>
+                  <ModelSelectorTrigger>
+                    <button
+                      type="button"
+                      className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                    >
+                      <ProviderLogo model={selectedModel} />
+                      <span>{selectedModel.name}</span>
+                    </button>
+                  </ModelSelectorTrigger>
+                  <ModelSelectorContent
+                    onCloseAutoFocus={(event) => {
+                      if (!openCustomAfterMenu.current) return;
+                      openCustomAfterMenu.current = false;
+                      event.preventDefault(); // the dialog takes focus, not the trigger
+                      setCustomDraft(customId ?? "");
+                      setCustomOpen(true);
+                    }}
                   >
-                    <ModelSelectorLogo provider={selectedModel.provider} />
-                    <span>{selectedModel.name}</span>
-                  </button>
-                </ModelSelectorTrigger>
-                <ModelSelectorContent>
-                  <ModelSelectorGroup heading="Models">
-                    <ModelSelectorList value={model} onValueChange={setModel}>
-                      {models.map((m) => (
-                        <ModelSelectorItem key={m.id} value={m.id}>
-                          <ModelSelectorLogo provider={m.provider} />
-                          <ModelSelectorName>{m.name}</ModelSelectorName>
-                        </ModelSelectorItem>
-                      ))}
-                    </ModelSelectorList>
-                  </ModelSelectorGroup>
-                </ModelSelectorContent>
-              </ModelSelector>
+                    {MODEL_GROUPS.map(({ provider, heading }) => {
+                      const group = available.models.filter((m) => m.provider === provider);
+                      return group.length === 0 ? null : (
+                        <ModelSelectorGroup key={provider} heading={heading}>
+                          <ModelSelectorList value={selectedModel.id} onValueChange={setPickedModel}>
+                            {group.map((m) => (
+                              <ModelSelectorItem key={m.id} value={m.id}>
+                                <ProviderLogo model={m} />
+                                <ModelSelectorName>{m.name}</ModelSelectorName>
+                                {m.source === "ollama" && <OllamaDetails model={m} />}
+                              </ModelSelectorItem>
+                            ))}
+                          </ModelSelectorList>
+                        </ModelSelectorGroup>
+                      );
+                    })}
+                    {available.gatewayConnected && (
+                      <>
+                        <DropdownMenuSeparator />
+                        <DropdownMenuItem
+                          onSelect={() => {
+                            openCustomAfterMenu.current = true;
+                          }}
+                        >
+                          Other model…
+                        </DropdownMenuItem>
+                      </>
+                    )}
+                  </ModelSelectorContent>
+                </ModelSelector>
+              )}
+              {selectedModel && selectedModel.efforts.length > 0 && effort && (
+                <PromptInputSelect
+                  value={effort}
+                  onValueChange={(value) => {
+                    // Radix reports "" when the options change under it (a model switch); that isn't a choice.
+                    if (value) setPickedEfforts((prev) => ({ ...prev, [selectedModel.id]: value as Effort }));
+                  }}
+                >
+                  <PromptInputSelectTrigger aria-label="Reasoning effort" className="h-8 w-auto gap-1 text-sm">
+                    <PromptInputSelectValue />
+                  </PromptInputSelectTrigger>
+                  <PromptInputSelectContent>
+                    {selectedModel.efforts.map((level) => (
+                      <PromptInputSelectItem key={level} value={level}>
+                        {level === "off" ? "Thinking off" : `${level[0].toUpperCase()}${level.slice(1)} effort`}
+                      </PromptInputSelectItem>
+                    ))}
+                  </PromptInputSelectContent>
+                </PromptInputSelect>
+              )}
             </PromptInputTools>
-            <PromptInputSubmit status={status} />
+            <PromptInputSubmit status={status} disabled={!selectedModel} />
           </PromptInputFooter>
         </PromptInput>
       </PromptInputProvider>

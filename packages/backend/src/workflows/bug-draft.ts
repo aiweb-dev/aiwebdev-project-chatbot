@@ -1,7 +1,9 @@
-import { generateText, Output, type LanguageModel } from "ai";
+import { generateText, Output, type LanguageModel, type streamText } from "ai";
 import { z } from "zod";
 
 /** Severity doubles as the issue tracker's priority. */
+type ProviderOptions = Parameters<typeof streamText>[0]["providerOptions"];
+
 export const SEVERITIES = ["critical", "high", "medium", "low"] as const;
 
 export const BugDraftSchema = z.object({
@@ -23,15 +25,19 @@ export const BugDraftEditsSchema = BugDraftSchema.partial();
  */
 export async function draftBugReport({
   model,
+  providerOptions,
   redactedLog,
   note,
 }: {
   model: LanguageModel;
+  /** The chosen model's options for its effort level. */
+  providerOptions?: ProviderOptions;
   redactedLog: string;
   note?: string;
 }): Promise<BugDraft> {
   const { output } = await generateText({
     model,
+    providerOptions,
     system: `You turn an application error log into a bug report for an engineering team's issue tracker.
 - title: one line naming the failure, not the symptom's log level (e.g. "Chat stream fails when MCP server times out").
 - summary: what fails, where, and the likely cause visible in the log.

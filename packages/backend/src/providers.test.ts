@@ -1,40 +1,122 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { availableModels, DEFAULT_MODEL, getModel } from "./providers";
+import { catalog, defaultModelId, FALLBACK_MODEL, listModels, resolveEffort } from "./providers";
+import { clearOllamaCache } from "./ai/ollama";
+import type { AISettings } from "./ai/settings";
 import type { AppEnv } from "./types";
 
-const env = {
-  OPENAI_API_KEY: "sk-test",
-  AI_GATEWAY_ACCOUNT_ID: "acct123",
-  AI_GATEWAY_NAME: "chatbot",
-  AI_GATEWAY_TOKEN: "gw-token",
-} as AppEnv["Bindings"];
+const gateway = { accountId: "a".repeat(32), gatewayId: "chat", token: "gw-token" };
+const settings = (over: Partial<AISettings> = {}): AISettings => ({
+  gateway,
+  provider: "gateway",
+  model: null,
+  ollamaHost: null,
+  ollamaModel: null,
+  ...over,
+});
+const env = { ENVIRONMENT: "production" } as AppEnv["Bindings"];
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  clearOllamaCache();
+});
 
-describe("model registry", () => {
-  it("lists the OpenAI and Ollama models", () => {
-    expect(availableModels).toEqual(["gpt-6-luna", "gemma4:12b"]);
-    expect(getModel(DEFAULT_MODEL)).toBeDefined();
+const find = async (id: string, s = settings()) => (await listModels(env, s)).find((m) => m.id === id)!;
+
+describe("catalog", () => {
+  it("includes the launch models", () => {
+    expect(Object.keys(catalog)).toEqual(
+      expect.arrayContaining(["openai/gpt-6-luna", "@cf/google/gemma-4-26b-a4b-it", "anthropic/claude-sonnet-5-5"])
+    );
   });
 
-  it("rejects unknown and prototype keys", () => {
-    expect(getModel("gpt-5")).toBeUndefined();
-    expect(getModel("toString")).toBeUndefined();
+  it("lists nothing hosted without a gateway", async () => {
+    expect(await listModels(env, settings({ gateway: null }))).toEqual([]);
   });
 
-  it("sends OpenAI calls through the AI Gateway with the gateway token", async () => {
-    const fetchMock = vi.fn(async () => new Response("{}", { status: 500 }));
-    vi.stubGlobal("fetch", fetchMock);
+  it("offers a model without a price, with unknown cost", async () => {
+    const gemma = await find("@cf/google/gemma-4-26b-a4b-it");
+    expect(gemma.price).toBeUndefined();
+    expect(gemma.efforts).toEqual([]);
+  });
+});
 
-    const model = getModel(DEFAULT_MODEL)!.createModel(env);
-    await (model as unknown as { doGenerate: (o: unknown) => Promise<unknown> })
-      .doGenerate({ prompt: [{ role: "user", content: [{ type: "text", text: "hi" }] }] })
-      .catch(() => {});
+describe("effort → provider options", () => {
+  it("OpenAI: reasoningEffort of the same name", async () => {
+    const luna = await find("openai/gpt-6-luna");
+    expect(luna.options("low")).toEqual({ openai: { reasoningEffort: "low" } });
+    expect(luna.options("high")).toEqual({ openai: { reasoningEffort: "high" } });
+  });
 
-    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
-    expect(url).toMatch(/^https:\/\/gateway\.ai\.cloudflare\.com\/v1\/acct123\/chatbot\/openai\//);
-    const headers = new Headers(init.headers);
-    expect(headers.get("cf-aig-authorization")).toBe("Bearer gw-token");
-    expect(headers.get("authorization")).toBe("Bearer sk-test");
+  it("Anthropic: adaptive thinking with an effort, or thinking disabled", async () => {
+    const sonnet = await find("anthropic/claude-sonnet-5-5");
+    expect(sonnet.options("high")).toEqual({ anthropic: { thinking: { type: "adaptive" }, effort: "high" } });
+    expect(sonnet.options("off")).toEqual({ anthropic: { thinking: { type: "disabled" } } });
+  });
+
+  it("Workers AI Gemma: no reasoning settings", async () => {
+    expect((await find("@cf/google/gemma-4-26b-a4b-it")).options("high")).toBeUndefined();
+  });
+
+  it("uses each model's default when none is requested, and rejects unsupported levels", async () => {
+    const luna = await find("openai/gpt-6-luna");
+    expect(resolveEffort(luna, undefined)).toEqual({ effort: "medium" });
+    expect(resolveEffort(luna, "high")).toEqual({ effort: "high" });
+    expect(resolveEffort(luna, "off")).toHaveProperty("error");
+    const gemma = await find("@cf/google/gemma-4-26b-a4b-it");
+    expect(resolveEffort(gemma, undefined)).toEqual({ effort: undefined });
+    expect(resolveEffort(gemma, "low")).toHaveProperty("error");
+  });
+});
+
+describe("the user's saved model", () => {
+  it("is offered when uncatalogued: tools on, no efforts, unknown price, gateway telemetry", async () => {
+    const model = await find("groq/llama-4-scout", settings({ model: "groq/llama-4-scout" }));
+    expect(model).toMatchObject({ supportsTools: true, efforts: [], price: undefined, telemetryId: "gateway-chat" });
+    expect(model.options("high")).toBeUndefined();
+  });
+
+  it("isn't duplicated when it's in the catalog", async () => {
+    const all = await listModels(env, settings({ model: "openai/gpt-6-luna" }));
+    expect(all.filter((m) => m.id === "openai/gpt-6-luna")).toHaveLength(1);
+  });
+});
+
+describe("ollama models", () => {
+  it("are listed from the user's host and map effort to think", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) =>
+        String(url).endsWith("/api/tags")
+          ? new Response(JSON.stringify({ models: [{ name: "qwen3:8b" }] }))
+          : new Response(JSON.stringify({ capabilities: ["tools", "thinking"] }))
+      )
+    );
+    const s = settings({ gateway: null, ollamaHost: "https://tunnel.example" });
+    const qwen = await find("ollama/qwen3:8b", s);
+    expect(qwen).toMatchObject({ source: "ollama", telemetryId: "ollama-chat", supportsTools: true });
+    expect(qwen.options("off")).toEqual({ ollama: { think: false } });
+    expect(qwen.options("high")).toEqual({ ollama: { think: true } });
+  });
+});
+
+describe("defaultModelId", () => {
+  const ollamaAvailable = [{ id: "ollama/qwen3:8b" }] as Parameters<typeof defaultModelId>[1];
+
+  it("uses the Ollama model when Ollama is active and the host lists it", () => {
+    expect(defaultModelId(settings({ provider: "ollama", ollamaModel: "qwen3:8b" }), ollamaAvailable)).toBe("ollama/qwen3:8b");
+  });
+
+  it("falls back to the saved gateway model when the Ollama model isn't available", () => {
+    expect(defaultModelId(settings({ provider: "ollama", ollamaModel: "gone:1b", model: "openai/gpt-6-luna" }), ollamaAvailable)).toBe(
+      "openai/gpt-6-luna"
+    );
+  });
+
+  it("uses the saved gateway model", () => {
+    expect(defaultModelId(settings({ model: "anthropic/claude-sonnet-5-5" }), [])).toBe("anthropic/claude-sonnet-5-5");
+  });
+
+  it("uses the Workers AI Gemma model when nothing is saved", () => {
+    expect(defaultModelId(settings(), [])).toBe(FALLBACK_MODEL);
   });
 });

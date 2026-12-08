@@ -1,3 +1,4 @@
+import { apiFetch } from "@/lib/auth";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -52,7 +53,7 @@ function useBugReport(id: string) {
     let timer: ReturnType<typeof setTimeout>;
     const poll = async () => {
       try {
-        const res = await fetch(`/api/workflows/${id}`);
+        const res = await apiFetch(`/api/workflows/${id}`);
         if (!res.ok) throw new Error(res.status === 404 ? "Bug report not found" : `HTTP ${res.status}`);
         const next = (await res.json()) as Status;
         if (stopped) return;
@@ -137,7 +138,7 @@ export function BugReportCard({ instanceId }: { instanceId: string }) {
     setSending(true);
     setDecisionError(null);
     try {
-      const res = await fetch(`/api/workflows/${instanceId}/decision`, {
+      const res = await apiFetch(`/api/workflows/${instanceId}/decision`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ decision, ...(decision === "approve" && edits && { edits }) }),

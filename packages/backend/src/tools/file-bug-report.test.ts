@@ -12,6 +12,7 @@ describe("fileBugReport", () => {
   // not found") and the card stopped polling for good.
   it("writes the progress row before starting the run", async () => {
     const events: string[] = [];
+    let params: unknown;
     const db = {
       prepare: (sql: string) => ({
         bind: (...args: unknown[]) => ({
@@ -25,14 +26,15 @@ describe("fileBugReport", () => {
     const env = {
       DB: db,
       BUG_REPORT: {
-        create: async ({ id }: { id: string }) => {
+        create: async ({ id, params: p }: { id: string; params: unknown }) => {
+          params = p;
           events.push(`create:${id}`);
           return { id };
         },
       },
     } as never;
 
-    const tool = createFileBugReportTool(env, { userId: "dev@example.com", chatId: "chat-1" });
+    const tool = createFileBugReportTool(env, { userId: "dev@example.com", chatId: "chat-1", model: "openai/gpt-6-luna", effort: "low" });
     const out = (await tool.execute!({ log: "TypeError: boom" }, {
       toolCallId: "t1",
       messages: [],
@@ -40,6 +42,15 @@ describe("fileBugReport", () => {
     } as never)) as { instanceId: string };
 
     // Row first: written after create(), it could rewind a run that already advanced.
+    // The run keeps the chat's model and effort, and never a credential.
+    expect(params).toEqual({
+      log: "TypeError: boom",
+      note: undefined,
+      userId: "dev@example.com",
+      model: "openai/gpt-6-luna",
+      effort: "low",
+      chatId: "chat-1",
+    });
     expect(events).toEqual([`row:${out.instanceId}:dev@example.com:chat-1`, `create:${out.instanceId}`]);
   });
 });

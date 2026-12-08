@@ -1,7 +1,6 @@
 import { Hono, type Context } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import type { AppEnv } from "../types";
-import { chatOwner } from "../chats/store";
 import { issueTrackerResource } from "../mcp/config";
 import { decrypt, encrypt } from "../oauth/crypto";
 import {
@@ -42,9 +41,7 @@ export function safeReturnTo(value: string | undefined): string {
   return value && value.startsWith("/") && !value.startsWith("//") && !value.startsWith("/\\") ? value : "/";
 }
 
-function ownerOf(c: Context<AppEnv>): string | null {
-  return chatOwner(c.get("userId"), c.env.ENVIRONMENT === "development");
-}
+const ownerOf = (c: Context<AppEnv>): string => c.get("userId");
 
 /** Not the request URL: wrangler dev rewrites the host to the custom domain. */
 function appUrl(c: Context<AppEnv>): string {
@@ -64,7 +61,6 @@ app.get("/client-metadata.json", (c) => {
 
 app.get("/connect", async (c) => {
   const owner = ownerOf(c);
-  if (!owner) return problem(c, "Sign in to the chatbot before connecting the issue tracker.", 401);
 
   const resource = issueTrackerResource(c.env);
   const server = await discover(resource);
@@ -134,7 +130,6 @@ app.get("/callback", async (c) => {
 
 app.post("/disconnect", async (c) => {
   const owner = ownerOf(c);
-  if (!owner) return c.json({ error: "Not signed in" }, 401);
   await deleteTokens(c.env.DB, owner);
   return c.body(null, 204);
 });

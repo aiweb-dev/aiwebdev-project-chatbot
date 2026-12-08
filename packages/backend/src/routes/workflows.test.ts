@@ -17,7 +17,7 @@ const waiting = (userId: string | null): BugReportProgress => ({
   result: null,
 });
 
-function setup({ caller, environment }: { caller: string | null; environment: "development" | "production" }) {
+function setup({ caller, environment }: { caller: string; environment: "development" | "production" }) {
   const sendEvent = vi.fn(async () => {});
   const app = new Hono<AppEnv>();
   app.use("*", async (c, next) => {
@@ -36,23 +36,18 @@ function setup({ caller, environment }: { caller: string | null; environment: "d
 }
 
 describe("canAccess", () => {
-  it("deployed: only the verified starter", () => {
-    expect(canAccess(waiting("bob@example.com"), "bob@example.com", false)).toBe(true);
-    expect(canAccess(waiting("bob@example.com"), "carol@example.com", false)).toBe(false);
-    expect(canAccess(waiting("bob@example.com"), null, false)).toBe(false);
-    // Started without an identity (verification failed): nobody may decide.
-    expect(canAccess(waiting(null), "bob@example.com", false)).toBe(false);
-  });
-
-  it("local: a run started without an identity is open to any caller", () => {
-    expect(canAccess(waiting(null), null, true)).toBe(true);
+  it("only the starter, in every environment", () => {
+    expect(canAccess(waiting("user_bob"), "user_bob")).toBe(true);
+    expect(canAccess(waiting("user_bob"), "user_carol")).toBe(false);
+    // A run with no recorded starter belongs to nobody.
+    expect(canAccess(waiting(null), "user_bob")).toBe(false);
   });
 });
 
 describe("POST /api/workflows/:id/decision", () => {
   it("lets the starter approve, sending the decision to the workflow", async () => {
-    progress.current = waiting("bob@example.com");
-    const { decide, sendEvent } = setup({ caller: "bob@example.com", environment: "production" });
+    progress.current = waiting("user_bob");
+    const { decide, sendEvent } = setup({ caller: "user_bob", environment: "production" });
     const res = await decide({ decision: "approve", edits: { severity: "critical" } });
     expect(res.status).toBe(200);
     expect(sendEvent).toHaveBeenCalledWith({
@@ -62,28 +57,29 @@ describe("POST /api/workflows/:id/decision", () => {
   });
 
   it("refuses another deployed user", async () => {
-    progress.current = waiting("bob@example.com");
-    const { decide, sendEvent } = setup({ caller: "carol@example.com", environment: "production" });
+    progress.current = waiting("user_bob");
+    const { decide, sendEvent } = setup({ caller: "user_carol", environment: "production" });
     expect((await decide()).status).toBe(403);
     expect(sendEvent).not.toHaveBeenCalled();
   });
 
-  it("lets any local caller decide a run started locally", async () => {
-    progress.current = waiting(null);
-    const { decide } = setup({ caller: null, environment: "development" });
-    expect((await decide({ decision: "reject" })).status).toBe(200);
+  it("refuses a second user locally too", async () => {
+    progress.current = waiting("user_bob");
+    const { decide, sendEvent } = setup({ caller: "user_carol", environment: "development" });
+    expect((await decide({ decision: "reject" })).status).toBe(403);
+    expect(sendEvent).not.toHaveBeenCalled();
   });
 
   it("refuses a run that isn't waiting for approval", async () => {
-    progress.current = { ...waiting(null), step: "done", result: { outcome: "rejected" } };
-    const { decide, sendEvent } = setup({ caller: null, environment: "development" });
+    progress.current = { ...waiting("user_bob"), step: "done", result: { outcome: "rejected" } };
+    const { decide, sendEvent } = setup({ caller: "user_bob", environment: "development" });
     expect((await decide()).status).toBe(409);
     expect(sendEvent).not.toHaveBeenCalled();
   });
 
   it("rejects malformed decisions and invalid edits", async () => {
-    progress.current = waiting(null);
-    const { decide } = setup({ caller: null, environment: "development" });
+    progress.current = waiting("user_bob");
+    const { decide } = setup({ caller: "user_bob", environment: "development" });
     expect((await decide({ decision: "maybe" })).status).toBe(400);
     expect((await decide({ decision: "approve", edits: { severity: "urgent" } })).status).toBe(400);
   });

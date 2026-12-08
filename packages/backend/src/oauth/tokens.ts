@@ -1,6 +1,5 @@
 import type { AppEnv } from "../types";
 import type { CredentialSource } from "../mcp/credentials";
-import { chatOwner } from "../chats/store";
 import { decrypt, encrypt } from "./crypto";
 import { discover, OAuthError, requestToken, type TokenSet } from "./client";
 
@@ -138,10 +137,8 @@ export async function accessTokenFor(
 
 /** Per-user credentials from the OAuth connection (design §5, deployed). */
 export function createOAuthSource({ resource, now }: { resource: string; now?: () => number }): CredentialSource {
-  return async ({ env, userId, local }) => {
-    const owner = chatOwner(userId, local);
-    if (!owner) return null;
-    const token = await accessTokenFor(env, owner, resource, now);
+  return async ({ env, userId }) => {
+    const token = await accessTokenFor(env, userId, resource, now);
     return token ? { authorization: `Bearer ${token}` } : null;
   };
 }

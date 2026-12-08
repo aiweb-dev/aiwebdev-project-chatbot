@@ -6,21 +6,16 @@ import { BugDraftEditsSchema } from "../workflows/bug-draft";
 
 const workflows = new Hono<AppEnv>();
 
-/**
- * Only the user who started a run may see or decide it. Deployed, that needs a
- * verified identity matching the starter's. Locally nobody has an identity,
- * so a run started without one is open to any caller.
- */
-export function canAccess(progress: BugReportProgress, callerId: string | null, local: boolean): boolean {
-  if (progress.userId === null) return local;
-  return callerId !== null && callerId === progress.userId;
+/** Only the user who started a run may see or decide it, in every environment. */
+export function canAccess(progress: BugReportProgress, callerId: string): boolean {
+  return progress.userId === callerId;
 }
 
 workflows.get("/workflows/:id", async (c) => {
   const id = c.req.param("id");
   const progress = await readProgress(c.env.DB, id);
   if (!progress) return c.json({ error: "Not found" }, 404);
-  if (!canAccess(progress, c.get("userId"), c.env.ENVIRONMENT === "development")) {
+  if (!canAccess(progress, c.get("userId"))) {
     return c.json({ error: "Not found" }, 404); // don't reveal other users' runs
   }
   const status = await (await c.env.BUG_REPORT.get(id)).status();
@@ -47,7 +42,7 @@ workflows.post("/workflows/:id/decision", async (c) => {
 
   const progress = await readProgress(c.env.DB, id);
   if (!progress) return c.json({ error: "Not found" }, 404);
-  if (!canAccess(progress, c.get("userId"), c.env.ENVIRONMENT === "development")) {
+  if (!canAccess(progress, c.get("userId"))) {
     return c.json({ error: "Only the person who started this bug report can decide it" }, 403);
   }
   // sendEvent doesn't fail on a finished run (seen in wrangler dev), so check first.

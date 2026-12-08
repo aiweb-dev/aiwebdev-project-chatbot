@@ -1,3 +1,5 @@
+import { gatewayBaseUrl } from "../ai/gateway";
+import type { Gateway } from "../ai/settings";
 import type { SafetyChecker, GuardMessage, SafetyResult } from "./checker";
 
 const INJECTION_PATTERNS = [
@@ -30,32 +32,40 @@ function regexCheck(text: string): SafetyResult {
   return { safe: true, categories: [] };
 }
 
-/** OpenAI credentials and the AI Gateway base URL (see providers.ts `gatewayOpenAIConfig`). */
-interface OpenAIConfig {
-  apiKey: string;
-  baseURL: string;
-  headers?: Record<string, string>;
-}
-
-export function createSimpleChecker(openai: OpenAIConfig): SafetyChecker {
+/**
+ * Regex checks, then OpenAI's Moderation API through the user's own AI Gateway
+ * (the gateway supplies the OpenAI key). Without a gateway, or when the
+ * gateway can't serve the call, only the regex check applies.
+ */
+export function createSimpleChecker(gateway: Gateway | null): SafetyChecker {
   return async (messages: GuardMessage[]): Promise<SafetyResult> => {
     const text = messages.map((m) => m.content).join("\n");
 
     const regex = regexCheck(text);
     if (!regex.safe) return regex;
 
-    const res = await fetch(`${openai.baseURL}/moderations`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${openai.apiKey}`,
-        ...openai.headers,
-      },
-      body: JSON.stringify({ input: text }),
-    });
+    if (!gateway) {
+      console.warn("Moderation skipped: the user has no AI Gateway connected");
+      return { safe: true, categories: [] };
+    }
+
+    let res: Response;
+    try {
+      res = await fetch(`${gatewayBaseUrl(gateway)}/openai/moderations`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "cf-aig-authorization": `Bearer ${gateway.token}`,
+        },
+        body: JSON.stringify({ input: text }),
+      });
+    } catch (error) {
+      console.error("Moderation request failed:", error instanceof Error ? error.message : "unknown error");
+      return { safe: true, categories: [] };
+    }
 
     if (!res.ok) {
-      console.error(`OpenAI Moderation API error: ${res.status}`);
+      console.error(`OpenAI Moderation API error through the gateway: ${res.status}`);
       return { safe: true, categories: [] };
     }
 

@@ -1,3 +1,4 @@
+import { apiFetch } from "@/lib/auth";
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
 import { nanoid } from "nanoid";
 
@@ -66,7 +67,7 @@ export function ChatSessionProvider({ children }: { children: ReactNode }) {
   const [chats, setChats] = useState<ChatSummary[]>([]);
 
   const refreshChats = useCallback(() => {
-    fetch("/api/chats")
+    apiFetch("/api/chats")
       .then((res) => (res.ok ? (res.json() as Promise<ChatSummary[]>) : Promise.reject(res.status)))
       .then(setChats)
       .catch(() => {

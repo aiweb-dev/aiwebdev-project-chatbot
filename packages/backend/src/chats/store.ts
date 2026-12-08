@@ -1,17 +1,5 @@
 import type { UIMessage } from "ai";
 
-/** Every conversation in local development belongs to this user (no identity there). */
-export const LOCAL_OWNER = "local";
-
-/**
- * Who owns the caller's chats: their verified Access identity, or the single
- * local user in development. Deployed without an identity (e.g. a service
- * token), nothing is stored or readable.
- */
-export function chatOwner(userId: string | null, local: boolean): string | null {
-  return userId ?? (local ? LOCAL_OWNER : null);
-}
-
 export type ChatSummary = { id: string; title: string; updatedAt: number };
 
 /**
@@ -23,17 +11,17 @@ export async function claimChat(
   db: D1Database,
   id: string,
   owner: string
-): Promise<{ owned: false } | { owned: true; tokenTotal: number; titled: boolean }> {
+): Promise<{ owned: false } | { owned: true; titled: boolean }> {
   await db
     .prepare("INSERT OR IGNORE INTO chats (id, user_id, updated_at) VALUES (?, ?, ?)")
     .bind(id, owner, Date.now())
     .run();
   const row = await db
-    .prepare("SELECT user_id, token_total, title FROM chats WHERE id = ?")
+    .prepare("SELECT user_id, title FROM chats WHERE id = ?")
     .bind(id)
-    .first<{ user_id: string; token_total: number; title: string | null }>();
+    .first<{ user_id: string; title: string | null }>();
   return row?.user_id === owner
-    ? { owned: true, tokenTotal: row.token_total, titled: row.title !== null }
+    ? { owned: true, titled: row.title !== null }
     : { owned: false };
 }
 
@@ -56,14 +44,13 @@ export async function loadChat(
 }
 
 /**
- * Stores the conversation as it stands after a response, and adds the tokens
- * the response used. Rewrites every message: a continuation (after a
+ * Stores the conversation as it stands after a response, Rewrites every message: a continuation (after a
  * confirmation) changes the last one in place.
  */
 export async function saveChat(
   db: D1Database,
   id: string,
-  { messages, title, tokens }: { messages: UIMessage[]; title?: string; tokens: number }
+  { messages, title }: { messages: UIMessage[]; title?: string }
 ): Promise<void> {
   await db.batch([
     ...messages.map((message, seq) =>
@@ -78,10 +65,26 @@ export async function saveChat(
     // The first title wins: later answers never rename the chat.
     db
       .prepare(
-        "UPDATE chats SET title = COALESCE(title, ?), token_total = token_total + ?, updated_at = ? WHERE id = ?"
+        "UPDATE chats SET title = COALESCE(title, ?), updated_at = ? WHERE id = ?"
       )
-      .bind(title ?? null, tokens, Date.now(), id),
+      .bind(title ?? null, Date.now(), id),
   ]);
+}
+
+/**
+ * A title from the first user message, for when the model's own title is
+ * missing (its follow-up call failed). The sidebar lists titled chats only, so
+ * without one the saved conversation could never be reopened.
+ */
+export function fallbackTitle(messages: UIMessage[]): string | undefined {
+  const text = messages
+    .find((m) => m.role === "user")
+    ?.parts.flatMap((p) => (p.type === "text" ? [p.text] : []))
+    .join(" ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!text) return undefined;
+  return text.length > 60 ? `${text.slice(0, 57)}...` : text;
 }
 
 /** The owner's titled chats, most recent first. */

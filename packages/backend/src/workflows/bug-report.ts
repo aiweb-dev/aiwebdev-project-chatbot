@@ -1,7 +1,8 @@
 import { WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from "cloudflare:workers";
 import { NonRetryableError } from "cloudflare:workflows";
+import type { Effort } from "../ai/types";
 import type { AppEnv } from "../types";
-import { createGatewayOpenAI, DEFAULT_MODEL } from "../providers";
+import { resolveDraftModel } from "./draft-model";
 import { getMcpServers } from "../mcp/config";
 import { withCredentials } from "../mcp";
 import { callMcpTool } from "../mcp/raw-loader";
@@ -21,8 +22,11 @@ const PROJECT_ID = "proj-demo";
 export interface BugReportParams {
   log: string;
   note?: string;
-  /** Access identity of the user who started it; null in local development. */
-  userId: string | null;
+  /** Clerk user id of the user who started it. */
+  userId: string;
+  /** The conversation's model and effort; the draft uses them (design D9). */
+  model: string;
+  effort?: Effort;
   chatId?: string;
 }
 
@@ -34,7 +38,7 @@ export interface BugApproval {
 type Bindings = AppEnv["Bindings"];
 
 /** Calls one issue-tracker tool with the starting user's credential. */
-async function issueTracker(env: Bindings, userId: string | null, name: string, args: Record<string, unknown>) {
+async function issueTracker(env: Bindings, userId: string, name: string, args: Record<string, unknown>) {
   const server = getMcpServers(env).find((s) => s.name === "issue-tracker")!;
   const resolved = await withCredentials(server, {
     env,
@@ -82,7 +86,7 @@ export function rankDuplicates(
 
 export class BugReportWorkflow extends WorkflowEntrypoint<Bindings, BugReportParams> {
   async run(event: WorkflowEvent<BugReportParams>, step: WorkflowStep): Promise<BugReportResult> {
-    const { log, note, userId, chatId } = event.payload;
+    const { log, note, userId, model: modelId, effort, chatId } = event.payload;
     const id = event.instanceId;
     const db = this.env.DB;
 
@@ -98,8 +102,8 @@ export class BugReportWorkflow extends WorkflowEntrypoint<Bindings, BugReportPar
       { retries: { limit: 3, delay: "2 seconds", backoff: "exponential" } },
       async () => {
         await recordProgress(db, id, { step: "draft" });
-        const model = createGatewayOpenAI(this.env)(DEFAULT_MODEL);
-        const result = await draftBugReport({ model, redactedLog: redacted, note });
+        const { model, providerOptions } = await resolveDraftModel(this.env, { userId, model: modelId, effort });
+        const result = await draftBugReport({ model, providerOptions, redactedLog: redacted, note });
         await recordProgress(db, id, { draft: result });
         return result;
       }

@@ -3,15 +3,8 @@ import type { BugReportParams } from "./workflows/bug-report";
 
 export type AppEnv = {
   Bindings: {
-    OPENAI_API_KEY: string;
     /** "development" under `pnpm dev` (set by the dev script); anything else counts as production */
     ENVIRONMENT?: string;
-    /** Cloudflare account that owns the AI Gateway (wrangler.jsonc vars) */
-    AI_GATEWAY_ACCOUNT_ID: string;
-    /** AI Gateway name (wrangler.jsonc vars) */
-    AI_GATEWAY_NAME: string;
-    /** Token for an authenticated gateway, sent as cf-aig-authorization (secret) */
-    AI_GATEWAY_TOKEN?: string;
     LANGFUSE_PUBLIC_KEY: string;
     LANGFUSE_SECRET_KEY: string;
     /** Langfuse region host (default: https://us.cloud.langfuse.com) */
@@ -36,8 +29,6 @@ export type AppEnv = {
     BUG_REPORT_APPROVAL_TIMEOUT?: string;
     /** Local fault injection: "fail-after-file" fails the first filing attempt after the issue exists */
     BUG_REPORT_CHAOS?: string;
-    /** Token budget per conversation (wrangler.jsonc vars); unset or 0 means no cap */
-    CHAT_TOKEN_CAP?: string | number;
     /** CF Workers AI binding — required for cloud guardrail tier */
     AI: Ai;
     /** Issue-tracker MCP endpoint: the hosted tracker in wrangler.jsonc vars; `pnpm dev` passes localhost:8787 */
@@ -50,12 +41,15 @@ export type AppEnv = {
     TOKEN_ENCRYPTION_KEY?: string;
     /** This app's public origin, for OAuth redirect and client metadata URLs (wrangler.jsonc vars; `pnpm dev` passes localhost:5173) */
     APP_URL?: string;
-    /** Cloudflare Access team domain, the Access JWT `iss` (e.g. "https://enhancedigital.cloudflareaccess.com") */
-    ACCESS_TEAM_DOMAIN?: string;
-    /** Cloudflare Access application AUD tag, the Access JWT `aud` */
-    ACCESS_AUD?: string;
+    /** Clerk secret key of this deployment's instance (secret) */
+    CLERK_SECRET_KEY: string;
+    /** Clerk publishable key of the same instance (wrangler.jsonc vars; .dev.vars points it at the dev instance) */
+    CLERK_PUBLISHABLE_KEY: string;
+    /** The website's AI settings page, where users connect a gateway (wrangler.jsonc vars) */
+    AI_SETTINGS_URL?: string;
   };
   Variables: {
-    userId: string | null;
+    /** The signed-in Clerk user (set by auth/clerk.ts) */
+    userId: string;
   };
 };

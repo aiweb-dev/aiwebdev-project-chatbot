@@ -66,7 +66,7 @@ class LangfuseFetchExporter implements SpanExporter {
   }
 }
 
-const enrichSpan: EnrichSpan = ({ runtimeContext }) => {
+export const enrichSpan: EnrichSpan = ({ runtimeContext }) => {
   if (!runtimeContext) return undefined;
   const attrs: Record<string, string> = {};
   if (typeof runtimeContext.sessionId === "string") {
@@ -75,6 +75,8 @@ const enrichSpan: EnrichSpan = ({ runtimeContext }) => {
   if (typeof runtimeContext.userId === "string") {
     attrs["langfuse.user.id"] = runtimeContext.userId;
   }
+  if (typeof runtimeContext.model === "string") attrs["chat.model"] = runtimeContext.model;
+  if (typeof runtimeContext.effort === "string") attrs["chat.effort"] = runtimeContext.effort;
   if (typeof runtimeContext.promptVersion === "string") {
     attrs["langfuse.trace.metadata.prompt_version"] = runtimeContext.promptVersion;
   }

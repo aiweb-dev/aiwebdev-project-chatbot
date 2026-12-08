@@ -1,5 +1,5 @@
 import type { AppEnv } from "../types";
-import { gatewayOpenAIConfig } from "../providers";
+import type { Gateway } from "../ai/settings";
 import type { SafetyChecker } from "./checker";
 import { createSimpleChecker } from "./simple";
 import { createLocalChecker } from "./local";
@@ -11,14 +11,16 @@ export { createGuardrailMiddleware } from "./middleware";
 
 type GuardrailTier = "simple" | "local" | "cloud" | "none";
 
+/** `gateway` is the signed-in user's AI Gateway; the `simple` tier moderates through it. */
 export function createGuardrailChecker(
-  env: AppEnv["Bindings"]
+  env: AppEnv["Bindings"],
+  gateway: Gateway | null
 ): SafetyChecker | null {
   const tier = (env.GUARDRAIL_TIER ?? "none") as GuardrailTier;
 
   switch (tier) {
     case "simple":
-      return createSimpleChecker(gatewayOpenAIConfig(env));
+      return createSimpleChecker(gateway);
     case "local":
       return createLocalChecker(env.OLLAMA_BASE_URL);
     case "cloud":
@@ -28,8 +30,8 @@ export function createGuardrailChecker(
   }
 }
 
-export function createGuardrails(env: AppEnv["Bindings"]) {
-  const checker = createGuardrailChecker(env);
+export function createGuardrails(env: AppEnv["Bindings"], gateway: Gateway | null) {
+  const checker = createGuardrailChecker(env, gateway);
   if (!checker) return null;
   return createGuardrailMiddleware(checker);
 }

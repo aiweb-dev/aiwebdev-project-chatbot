@@ -20,7 +20,7 @@ function stubTokenEndpoint() {
 
 const ctx = (vars: Partial<AppEnv["Bindings"]> = {}, local = true): CredentialContext => ({
   env: vars as AppEnv["Bindings"],
-  userId: null,
+  userId: "user_test",
   local,
 });
 

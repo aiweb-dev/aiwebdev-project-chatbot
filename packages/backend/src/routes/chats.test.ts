@@ -7,7 +7,11 @@ vi.mock("cloudflare:workers", () => ({ WorkflowEntrypoint: class {} }));
 vi.mock("cloudflare:workflows", () => ({ NonRetryableError: class extends Error {} }));
 
 // An in-memory chat table: id → owner and token total.
-const table = vi.hoisted(() => new Map<string, { owner: string; tokenTotal: number }>());
+const table = vi.hoisted(() => new Map<string, { owner: string }>());
+// The route resolves the user's models first; this suite is about ownership.
+vi.mock("../providers", () => ({
+  loadUserModels: async () => ({ settings: { gateway: null }, models: [{ id: "m", efforts: [], source: "gateway" }], defaultModel: "m" }),
+}));
 const loadMcpTools = vi.hoisted(() => vi.fn());
 vi.mock("../mcp", () => ({ loadMcpTools }));
 // Tools and skills load the sandbox SDK and raw SKILL.md imports, neither of which runs here.
@@ -18,9 +22,9 @@ vi.mock("../chats/store", async (importOriginal) => {
   return {
     ...actual,
     claimChat: async (_db: unknown, id: string, owner: string) => {
-      if (!table.has(id)) table.set(id, { owner, tokenTotal: 0 });
+      if (!table.has(id)) table.set(id, { owner });
       const row = table.get(id)!;
-      return row.owner === owner ? { owned: true, tokenTotal: row.tokenTotal, titled: true } : { owned: false };
+      return row.owner === owner ? { owned: true, titled: true } : { owned: false };
     },
     loadChat: async (_db: unknown, id: string, owner: string) =>
       table.get(id)?.owner === owner ? { id, title: "Saved", messages: [] } : null,
@@ -29,11 +33,10 @@ vi.mock("../chats/store", async (importOriginal) => {
   };
 });
 
-const { default: chatRoutes, BUDGET_MESSAGE } = await import("./chat");
+const { default: chatRoutes } = await import("./chat");
 const { default: chatsRoutes } = await import("./chats");
-const { chatOwner, LOCAL_OWNER } = await import("../chats/store");
 
-function app(caller: string | null, environment: "development" | "production", vars: Record<string, unknown> = {}) {
+function app(caller: string, environment: "development" | "production", vars: Record<string, unknown> = {}) {
   const hono = new Hono<AppEnv>();
   hono.use("*", async (c, next) => {
     c.set("userId", caller);
@@ -56,42 +59,24 @@ function app(caller: string | null, environment: "development" | "production", v
   };
 }
 
-describe("chatOwner", () => {
-  it("is the verified identity, the local user in development, else nobody", () => {
-    expect(chatOwner("bob@example.com", false)).toBe("bob@example.com");
-    expect(chatOwner(null, true)).toBe(LOCAL_OWNER);
-    expect(chatOwner(null, false)).toBeNull();
-  });
-});
-
 describe("ownership", () => {
-  table.set("bobs-chat", { owner: "bob@example.com", tokenTotal: 0 });
+  table.set("bobs-chat", { owner: "user_bob" });
 
   it("refuses to read another user's conversation", async () => {
-    expect((await app("bob@example.com", "production").get("/api/chats/bobs-chat")).status).toBe(200);
-    expect((await app("carol@example.com", "production").get("/api/chats/bobs-chat")).status).toBe(404);
-    expect((await app(null, "production").get("/api/chats/bobs-chat")).status).toBe(404);
+    expect((await app("user_bob", "production").get("/api/chats/bobs-chat")).status).toBe(200);
+    expect((await app("user_carol", "production").get("/api/chats/bobs-chat")).status).toBe(404);
+    expect((await app("user_carol", "development").get("/api/chats/bobs-chat")).status).toBe(404);
   });
 
   it("lists only the caller's conversations", async () => {
-    const list = await (await app("carol@example.com", "production").get("/api/chats")).json();
+    const list = await (await app("user_carol", "production").get("/api/chats")).json();
     expect(list).toEqual([]);
   });
 
   it("refuses to continue another user's conversation, before any tool or model is used", async () => {
-    const res = await app("carol@example.com", "production").send("bobs-chat");
+    const res = await app("user_carol", "production").send("bobs-chat");
     expect(res.status).toBe(404);
     expect(loadMcpTools).not.toHaveBeenCalled();
-    expect(table.get("bobs-chat")!.owner).toBe("bob@example.com");
-  });
-});
-
-describe("token cap", () => {
-  it("refuses a conversation at its cap without calling a model", async () => {
-    table.set("spent", { owner: LOCAL_OWNER, tokenTotal: 5000 });
-    const res = await app(null, "development", { CHAT_TOKEN_CAP: "5000" }).send("spent");
-    expect(res.status).toBe(429);
-    expect(await res.json()).toEqual({ error: BUDGET_MESSAGE });
-    expect(loadMcpTools).not.toHaveBeenCalled();
+    expect(table.get("bobs-chat")!.owner).toBe("user_bob");
   });
 });

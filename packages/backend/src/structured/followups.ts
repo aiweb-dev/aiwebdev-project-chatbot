@@ -41,6 +41,17 @@ export function wantsTitle(messages: { role: string }[], chatTitled?: boolean): 
   return chatTitled === undefined ? isFirstExchange(messages) : !chatTitled;
 }
 
+/**
+ * Some providers (Workers AI's chat templates) refuse a conversation that ends
+ * on an assistant message. The follow-up call always follows an answer, so it
+ * ends with a user turn that asks for the suggestions.
+ */
+export function endWithUserTurn(messages: ModelMessage[]): ModelMessage[] {
+  return messages.at(-1)?.role === "user"
+    ? messages
+    : [...messages, { role: "user", content: "Now give the follow-up prompts." }];
+}
+
 export async function generateFollowups({
   model,
   messages,
@@ -64,7 +75,7 @@ export async function generateFollowups({
           ? " Also give the conversation a short descriptive title of at most 60 characters, without quotes."
           : ""
       }`,
-      messages,
+      messages: endWithUserTurn(messages),
       output: Output.object({ schema: followupsSchema(withTitle), name: "followups" }),
       headers,
       onStepEnd: (step) => onCall?.({ usage: step.usage, headers: step.response.headers }),

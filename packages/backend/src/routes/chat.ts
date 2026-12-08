@@ -12,7 +12,10 @@ import {
   type UIMessage,
 } from "ai";
 import type { AppEnv } from "../types";
-import { DEFAULT_MODEL, getModel } from "../providers";
+import { mapGatewayError } from "../ai/gateway";
+import { evictAISettings } from "../ai/settings";
+import { isEffort } from "../ai/types";
+import { customModel, loadUserModels } from "../providers";
 import { tools, createExecuteCodeTool, createFileBugReportTool, issueTrackerLoaded } from "../tools";
 import { loadMcpTools } from "../mcp";
 import { issueTrackerAuth } from "../mcp/config";
@@ -23,43 +26,58 @@ import { buildSystemPrompt, SYSTEM_PROMPT_VERSION } from "../prompts/system";
 import { flushTelemetry } from "../telemetry";
 import { createGuardrails } from "../guardrails";
 import { generateFollowups, wantsTitle } from "../structured/followups";
-import { chatOwner, claimChat, saveChat } from "../chats/store";
-import { addUsage, messageUsage, tokenCount, type MessageUsage, type ModelCall } from "../usage";
+import { claimChat, fallbackTitle, saveChat } from "../chats/store";
+import { addUsage, messageUsage, type MessageUsage, type ModelCall } from "../usage";
 
 const chat = new Hono<AppEnv>();
 
 /** Assistant message metadata (the frontend's cost meter reads it). */
 export type ChatMetadata = { usage: MessageUsage };
 
-export const BUDGET_MESSAGE =
-  "This conversation has used its token budget. Start a new conversation to keep going.";
-
 /** Seconds AI Gateway may serve a repeated request from its cache (design §10). */
 const GATEWAY_CACHE_TTL = "3600";
 
 chat.post("/chat", async (c) => {
-  const { messages, model: modelId = DEFAULT_MODEL, id: rawChatId } = (await c.req.json()) as {
+  const {
+    messages,
+    model: requestedModel,
+    effort: requestedEffort,
+    id: rawChatId,
+  } = (await c.req.json()) as {
     messages: UIMessage<ChatMetadata>[];
     model?: string;
+    effort?: unknown;
     id?: unknown;
   };
-  const config = getModel(modelId);
-  if (!config) return c.json({ error: `Unknown model: ${modelId}` }, 400);
   const userId = c.get("userId");
+
+  // The same resolution /api/models uses, so the two can't disagree.
+  const { settings, models: available, defaultModel } = await loadUserModels(c.env, userId);
+  const modelId = requestedModel ?? defaultModel;
+  if (!modelId) return c.json({ error: "no_models", setupUrl: c.env.AI_SETTINGS_URL ?? null }, 409);
+  const config = available.find((m) => m.id === modelId) ?? customModel(settings, modelId);
+  if (!config) return c.json({ error: `Unknown model: ${modelId}` }, 400);
+
+  let effort = config.defaultEffort;
+  // Absent, null or empty all mean "the model's default".
+  if (requestedEffort !== undefined && requestedEffort !== null && requestedEffort !== "") {
+    if (!isEffort(requestedEffort) || !config.efforts.includes(requestedEffort)) {
+      return c.json({ error: `Unsupported effort: ${String(requestedEffort)} for ${modelId}` }, 400);
+    }
+    effort = requestedEffort;
+  }
   const chatId = typeof rawChatId === "string" && rawChatId.length <= 200 ? rawChatId : undefined;
-  const supportsTools = config.supportsTools !== false;
+  const supportsTools = config.supportsTools;
 
   // Requests with a chat id are saved to it (design §8); ones without (evals,
-  // smoke tests) aren't. Ownership and the token cap are checked before any
+  // smoke tests) aren't. Ownership is checked before any
   // tool or model is touched.
-  const owner = chatOwner(userId, c.env.ENVIRONMENT === "development");
-  const saveTo = chatId && owner ? chatId : undefined;
+  const owner = userId;
+  const saveTo = chatId;
   let chatTitled: boolean | undefined;
   if (saveTo) {
-    const claim = await claimChat(c.env.DB, saveTo, owner!);
+    const claim = await claimChat(c.env.DB, saveTo, owner);
     if (!claim.owned) return c.json({ error: "Chat not found" }, 404);
-    const cap = Number(c.env.CHAT_TOKEN_CAP);
-    if (cap > 0 && claim.tokenTotal >= cap) return c.json({ error: BUDGET_MESSAGE }, 429);
     chatTitled = claim.titled;
   }
 
@@ -86,18 +104,18 @@ chat.post("/chat", async (c) => {
   // With per-user OAuth, a user who hasn't connected the issue tracker (or
   // whose refresh token just stopped working) is offered the connect link.
   const connectUrl =
-    supportsTools && owner && issueTrackerAuth(c.env) === "oauth" && !(await isConnected(c.env.DB, owner))
+    supportsTools && issueTrackerAuth(c.env) === "oauth" && !(await isConnected(c.env.DB, owner))
       ? `/oauth/connect?return_to=${encodeURIComponent(chatId ? `/c/${chatId}` : "/")}`
       : undefined;
   // Connected, but the tracker's tools didn't load on this request (it's down
   // or misconfigured): the prompt says so instead of offering a bug report.
   const issueTrackerDown = supportsTools && !connectUrl && !issueTrackerLoaded(mcpTools);
 
-  const baseModel = config.createModel(c.env);
+  const baseModel = config.create();
   // Each call gets its own guardrail instance: the middleware tracks which
   // messages it has already checked.
   const guarded = () => {
-    const guardrails = createGuardrails(c.env);
+    const guardrails = createGuardrails(c.env, settings.gateway);
     return guardrails
       ? wrapLanguageModel({
           model: baseModel as Parameters<typeof wrapLanguageModel>[0]["model"],
@@ -108,7 +126,7 @@ chat.post("/chat", async (c) => {
   const modelMessages = await convertToModelMessages(messages);
   // Repeats of an identical request (same conversation, prompt and tools) are
   // answered from the gateway's cache.
-  const headers = config.gateway ? { "cf-aig-cache-ttl": GATEWAY_CACHE_TTL } : undefined;
+  const headers = config.source === "gateway" ? { "cf-aig-cache-ttl": GATEWAY_CACHE_TTL } : undefined;
 
   const result = streamText({
     model: guarded(),
@@ -117,7 +135,7 @@ chat.post("/chat", async (c) => {
       issueTrackerUnreachable: issueTrackerDown,
     }),
     messages: modelMessages,
-    providerOptions: config.providerOptions,
+    providerOptions: config.options(effort),
     headers,
     ...(supportsTools && {
       tools: {
@@ -127,31 +145,41 @@ chat.post("/chat", async (c) => {
         executeCode: createExecuteCodeTool(c.env),
         // Its workflow files with the user's issue-tracker credential.
         ...(!connectUrl &&
-          issueTrackerLoaded(mcpTools) && { fileBugReport: createFileBugReportTool(c.env, { userId, chatId }) }),
+          issueTrackerLoaded(mcpTools) && { fileBugReport: createFileBugReportTool(c.env, { userId, chatId, model: modelId, effort }) }),
       },
       stopWhen: isStepCount(5),
     }),
     runtimeContext: {
       promptVersion: SYSTEM_PROMPT_VERSION,
       ...(chatId && { sessionId: chatId }),
-      ...(userId && { userId }),
+      userId,
+      model: modelId,
+      ...(effort && { effort }),
     },
     telemetry: {
       functionId: config.telemetryId,
-      includeRuntimeContext: { sessionId: true, userId: true, promptVersion: true },
+      includeRuntimeContext: { sessionId: true, userId: true, promptVersion: true, model: true, effort: true },
     },
     onEnd() {
       c.executionCtx.waitUntil(Promise.all([closeMcp(), flushTelemetry()]));
     },
   });
 
-  // Usage of this request; the save adds it to the chat's token total.
+  // Usage of this request, added to the message's metadata.
   let requestUsage: MessageUsage | undefined;
+
+  // Gateway failures become one safe message; the token never leaves the server.
+  const onModelError = (error: unknown) => {
+    const mapped = mapGatewayError(error, { token: settings.gateway?.token, settingsUrl: c.env.AI_SETTINGS_URL });
+    if (mapped.kind === "auth") evictAISettings(userId);
+    return mapped.message;
+  };
 
   const stream = createUIMessageStream<UIMessage<ChatMetadata>>({
     // With the original messages, onEnd gets the whole conversation, follow-ups
     // and metadata included, under the message id the client keeps.
     originalMessages: messages,
+    onError: onModelError,
     onEnd: async ({ messages: conversation, responseMessage }) => {
       if (!saveTo) return;
       const followups = responseMessage.parts.find((p) => p.type === "data-followups") as
@@ -160,8 +188,7 @@ chat.post("/chat", async (c) => {
       try {
         await saveChat(c.env.DB, saveTo, {
           messages: conversation,
-          title: followups?.data.title,
-          tokens: requestUsage ? tokenCount(requestUsage) : 0,
+          title: followups?.data.title ?? fallbackTitle(conversation),
         });
       } catch (error) {
         console.error("Saving the chat failed:", error);
@@ -174,6 +201,7 @@ chat.post("/chat", async (c) => {
         toUIMessageStream({
           stream: result.stream,
           sendReasoning: config.sendReasoning,
+          onError: onModelError,
           sendFinish: false,
           // Continuing after a confirmation must reuse the paused assistant
           // message's id, or the client renders the answer as a second message.

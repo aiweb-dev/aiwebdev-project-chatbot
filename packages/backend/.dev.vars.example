@@ -5,16 +5,13 @@
 # with `wrangler secret put <NAME>` instead.
 
 # --- Required ---------------------------------------------------------------
+# Hosted models run on each signed-in user's own AI Gateway (saved on the course
+# website), so the app holds no OpenAI key or gateway token.
 
-# OpenAI: chat model + the Moderation API used by the "simple" guardrail tier
-OPENAI_API_KEY=sk-your-openai-key
-
-# Cloudflare AI Gateway: every OpenAI call goes through it. Account id and
-# gateway name are in wrangler.jsonc vars (override them here for your own
-# gateway); the token comes from the gateway's Settings → Authentication.
-AI_GATEWAY_TOKEN=your-ai-gateway-token
-# AI_GATEWAY_ACCOUNT_ID=your-cloudflare-account-id
-# AI_GATEWAY_NAME=your-gateway-name
+# Clerk, the development instance shared with the website. Sign-in is required
+# for every /api route. Keys: Clerk dashboard → API keys.
+CLERK_SECRET_KEY=sk_test_your-clerk-secret-key
+CLERK_PUBLISHABLE_KEY=pk_test_your-clerk-publishable-key
 
 # Langfuse tracing (https://langfuse.com → project settings → API keys)
 LANGFUSE_PUBLIC_KEY=pk-lf-your-public-key
@@ -57,8 +54,3 @@ OLLAMA_BASE_URL=http://localhost:11434
 SANDBOX_PROVIDER=
 # Required when SANDBOX_PROVIDER=e2b
 E2B_API_KEY=
-
-# Cloudflare Access (set in wrangler.jsonc vars; leave empty locally, where
-# there is no Access JWT and traces carry no user id)
-ACCESS_TEAM_DOMAIN=
-ACCESS_AUD=

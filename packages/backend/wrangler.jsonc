@@ -10,8 +10,8 @@
   "routes": [
     { "pattern": "chatbot.course-projects.ai-web.dev", "custom_domain": true }
   ],
-  // The custom domain is the only public origin (spec D8): Cloudflare Access protects
-  // that hostname, so workers.dev and preview URLs would bypass login.
+  // The custom domain is the only public origin (spec D8): Clerk only accepts sessions
+  // for APP_URL (authorizedParties), so workers.dev and preview URLs can't sign in.
   "workers_dev": false,
   "preview_urls": false,
 
@@ -42,23 +42,18 @@
     // The course's hosted issue tracker. `pnpm dev` points at the local tracker
     // instead (--var).
     "ISSUE_TRACKER_URL": "https://issue-tracker.course-projects.ai-web.dev/mcp",
-    // Cloudflare AI Gateway that every hosted model call goes through.
-    // The gateway is authenticated: set the AI_GATEWAY_TOKEN secret.
-    "AI_GATEWAY_ACCOUNT_ID": "9dff37a609d16c31de78f32f94783041",
-    "AI_GATEWAY_NAME": "default",
-    // Token budget per conversation (design §10): input + output of every model
-    // call, follow-ups included. Roughly 40 tool-using turns.
-    "CHAT_TOKEN_CAP": 200000,
     "MCP_IMPL": "raw",
     // Set to "e2b" or "cloudflare" to enable real sandbox execution (default: stub)
     // "e2b" requires the E2B_API_KEY secret.
     "SANDBOX_PROVIDER": "e2b",
     // "local" cannot work when deployed (no Ollama at the edge). .dev.vars overrides this locally.
     "GUARDRAIL_TIER": "simple",
-    // Cloudflare Access (Clerk as OIDC IdP) enforces login at the edge. These identify
-    // the Access JWT issuer/audience so the Worker can read the user for Langfuse traces.
-    "ACCESS_TEAM_DOMAIN": "https://enhancedigital.cloudflareaccess.com",
-    "ACCESS_AUD": "7348bba1294ed0017d9bcf4366c73a2ddb4402b72c8f4c79b29785e714114137"
+    // Clerk (shared with the ai-web.dev website): the production instance's publishable
+    // key. .dev.vars overrides it with the development instance locally. The secret
+    // key is a Worker secret: `wrangler secret put CLERK_SECRET_KEY`.
+    "CLERK_PUBLISHABLE_KEY": "pk_live_Y2xlcmsuYWktd2ViLmRldiQ",
+    // The website's AI settings page, where users connect their AI Gateway.
+    "AI_SETTINGS_URL": "https://ai-web.dev"
   },
 
   // Bug-report workflow (lesson 16): redact → draft → dedupe → approval → file.
@@ -98,6 +93,6 @@
   ]
 
   // Secrets (set with `wrangler secret put <NAME>`, never commit):
-  //   OPENAI_API_KEY, AI_GATEWAY_TOKEN, LANGFUSE_PUBLIC_KEY, LANGFUSE_SECRET_KEY,
+  //   CLERK_SECRET_KEY, LANGFUSE_PUBLIC_KEY, LANGFUSE_SECRET_KEY,
   //   E2B_API_KEY
 }

@@ -9,7 +9,7 @@ Hono + Cloudflare Workers backend with AI SDK v7, multi-provider model support, 
 - A [Cloudflare account](https://dash.cloudflare.com/sign-up)
 - An [OpenAI API key](https://platform.openai.com/api-keys)
 - A [Langfuse account](https://cloud.langfuse.com) (US region)
-- (Optional) [Ollama](https://ollama.com) on `:11434` — for `gemma4:12b` model and local guardrails
+- (Optional) [Ollama](https://ollama.com) on `:11434` — your local models appear in the model picker when running locally, and `GUARDRAIL_TIER=local` uses it
 - (Optional) [E2B API key](https://e2b.dev) — for sandboxed code execution
 
 ## Local Development
@@ -30,9 +30,9 @@ Copy the example file to `packages/backend/.dev.vars` (gitignored) and fill in y
 cp .dev.vars.example .dev.vars
 ```
 
-`.dev.vars.example` lists every variable the backend reads, with comments. At minimum set `OPENAI_API_KEY`, `AI_GATEWAY_TOKEN`, `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY`.
+`.dev.vars.example` lists every variable the backend reads, with comments. At minimum set `CLERK_SECRET_KEY`, `CLERK_PUBLISHABLE_KEY` (your Clerk **development** instance, the same one the course website uses), `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY`. The frontend needs `VITE_CLERK_PUBLISHABLE_KEY` in `packages/frontend/.env.local` (see `.env.example` there).
 
-Every OpenAI call goes through **Cloudflare AI Gateway**. The account id and gateway name are `AI_GATEWAY_ACCOUNT_ID` / `AI_GATEWAY_NAME` in `wrangler.jsonc` `vars` (override them in `.dev.vars` to use your own gateway). The gateway is authenticated: create a token under **AI Gateway → your gateway → Settings → Authentication** and set it as `AI_GATEWAY_TOKEN`.
+Hosted models run on **your own Cloudflare AI Gateway**, not on keys held by the app. Connect it once in **AI settings** on the course website (account id, gateway id and a gateway token); the chatbot reads it from your Clerk account, so there is no `OPENAI_API_KEY` or gateway token to configure here. You sign in to the chatbot with the same Clerk account. For local development, create a user on the development instance and save its AI settings through the website running against that instance.
 
 Get your Langfuse keys from: **Langfuse Dashboard → Settings → API Keys**
 
@@ -53,7 +53,7 @@ curl -X POST http://localhost:8788/api/chat \
 ```
 
 After a successful request, check your [Langfuse dashboard](https://us.cloud.langfuse.com) — you should see a trace with:
-- Model: `gpt-6-luna`
+- Model: the one you chose in the picker, for example `openai/gpt-6-luna`
 - Non-zero input/output token counts
 - Prompt and completion content
 
@@ -75,8 +75,7 @@ Secrets are encrypted and stored by Cloudflare — they're never in your code or
 
 ```bash
 # Required — run each command and paste the key value when prompted:
-npx wrangler secret put OPENAI_API_KEY
-npx wrangler secret put AI_GATEWAY_TOKEN
+npx wrangler secret put CLERK_SECRET_KEY   # the production Clerk instance's secret key
 npx wrangler secret put LANGFUSE_PUBLIC_KEY
 npx wrangler secret put LANGFUSE_SECRET_KEY
 # Encrypts stored issue-tracker tokens; paste the output of `openssl rand -base64 32`:
@@ -89,7 +88,7 @@ npx wrangler secret put E2B_API_KEY
 npx wrangler secret put LANGFUSE_BASE_URL   # e.g. https://cloud.langfuse.com
 ```
 
-Non-secret config (`MCP_IMPL`, `SANDBOX_PROVIDER`, `GUARDRAIL_TIER`, `APP_URL`, `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD`) is set via `vars` in `wrangler.jsonc`. `.dev.vars` is **not** uploaded on deploy.
+Non-secret config (`MCP_IMPL`, `SANDBOX_PROVIDER`, `GUARDRAIL_TIER`, `APP_URL`, `CLERK_PUBLISHABLE_KEY`, `AI_SETTINGS_URL`) is set via `vars` in `wrangler.jsonc`. `.dev.vars` is **not** uploaded on deploy.
 
 To verify secrets are set:
 
@@ -112,8 +111,8 @@ The app ships as a **single Worker**: the Vite build in `packages/frontend/dist`
 
 Key points:
 - **`assets`** — static files are served without invoking the Worker (free, no CPU time). Unknown paths fall back to `index.html` so client-side routes work on refresh. `run_worker_first` sends `/api/*` and `/oauth/*` to Hono instead of the SPA fallback.
-- **Same origin** — frontend and API share a hostname, so no CORS config is needed and the Cloudflare Access session cookie covers both.
-- **`workers_dev: false` / `preview_urls: false`** — the custom domain is the only public origin. Access protects that hostname; a `*.workers.dev` or preview URL would bypass login.
+- **Same origin** — frontend and API share a hostname, so no CORS config is needed and the Clerk session cookie covers both.
+- **`workers_dev: false` / `preview_urls: false`** — the custom domain is the only public origin. Clerk accepts sessions only for `APP_URL` (`authorizedParties`), so a `*.workers.dev` or preview URL can't sign in.
 - **`nodejs_compat`** is required — the OTel packages use Node APIs (`Buffer`, `process.hrtime`) that this flag polyfills in Workers.
 - **`compatibility_date`** — must not exceed what the installed Wrangler's `workerd` supports (`wrangler dev` errors if it does). Bump it alongside Wrangler upgrades.
 - **`ai` binding** — provides the `AI` binding for the `cloud` guardrail tier (Llama Guard via Workers AI).
@@ -121,13 +120,13 @@ Key points:
 - **`rules`** — the `Text` rule for `**/*.md` enables raw-importing SKILL.md files at build time.
 - **`observability.enabled`** turns on Workers Logs only. There is deliberately no `observability.traces` — Workers native tracing creates a separate trace tree from `@opentelemetry/api`, which would send Langfuse disconnected duplicate traces.
 
-### Step 4: Authentication (Cloudflare Access)
+### Step 4: Authentication (Clerk)
 
-Login is enforced **outside the app** by a [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/policies/access/) self-hosted application on `chatbot.course-projects.ai-web.dev`, with Clerk configured as an OIDC identity provider in Zero Trust. Unauthenticated requests (including `/api/*`) get a 302 to `enhancedigital.cloudflareaccess.com` before they reach the Worker. The app has no auth code or keys of its own.
+The chatbot signs users in with [Clerk](https://clerk.com), using the same Clerk instances as the course website: the **development** instance locally, the **production** instance when deployed. On `*.ai-web.dev` a website session carries over; the chatbot also has its own `/sign-in` page.
 
-For tracing, the Worker reads the user from the signed `Cf-Access-Jwt-Assertion` header that Access adds (`src/auth/access.ts`). It verifies the JWT against the team's JWKS (`<ACCESS_TEAM_DOMAIN>/cdn-cgi/access/certs`), issuer `ACCESS_TEAM_DOMAIN`, and audience `ACCESS_AUD` (the Access application's AUD tag). It then sets `langfuse.user.id` to the `email` claim, falling back to `sub`. A missing or invalid token leaves the request anonymous. Local dev and evals send no header, so their traces omit the user.
+Every `/api/*` and `/oauth/*` route requires a Clerk session token or API key (`auth/clerk.ts`, `authenticateRequest` with `acceptsToken: ["session_token", "api_key"]`), except `/oauth/client-metadata.json`. `authorizedParties: [APP_URL]` refuses tokens minted for other origins. Anything else gets `401 { "error": "auth_required" }`. The Clerk `userId` owns chats, issue-tracker tokens and bug reports, and labels Langfuse traces (`langfuse.user.id`).
 
-> If the Access application is recreated, its AUD tag changes: update `ACCESS_AUD` in `wrangler.jsonc` (Zero Trust → Access → Applications → the app → Overview → Application Audience (AUD) Tag).
+Setup for a new deployment: add the chatbot's origin to the Clerk instance's allowed origins and redirect URLs if the root domain doesn't cover it, set `CLERK_PUBLISHABLE_KEY` in `wrangler.jsonc` `vars`, set the `CLERK_SECRET_KEY` secret, and build the frontend with the production `VITE_CLERK_PUBLISHABLE_KEY`.
 
 ### Step 5: Deploy
 
@@ -157,7 +156,7 @@ The first deploy creates the DNS record and certificate for `chatbot.course-proj
 
 Other course projects follow the same pattern: each Worker gets its own `<project>.course-projects.ai-web.dev` custom domain, so each is a separate origin (cookies, storage and auth sessions stay isolated).
 
-The `gemma4:12b` (Ollama) model is hidden from the production UI and is unreachable from the edge.
+Ollama models are reachable from the deployed chatbot only through a tunnel; see [docs/ollama-tunnel.md](../../docs/ollama-tunnel.md).
 
 ### Step 6: Verify in Langfuse
 
@@ -165,7 +164,7 @@ The `gemma4:12b` (Ollama) model is hidden from the production UI and is unreacha
 2. Open [Langfuse US dashboard](https://us.cloud.langfuse.com)
 3. Navigate to **Traces** — you should see a trace for each request
 4. Click into a trace to verify:
-   - **Model:** `gpt-6-luna` (or `gemma4:12b` for Ollama route)
+   - **Model:** the model you picked (for example `openai/gpt-6-luna`), and `chat.effort`
    - **Input tokens:** non-zero count
    - **Output tokens:** non-zero count
    - **Prompt/Completion:** visible (unless disabled via `recordInputs`/`recordOutputs`)
@@ -174,31 +173,32 @@ The `gemma4:12b` (Ollama) model is hidden from the production UI and is unreacha
 
 | Route | Method | Description |
 |-------|--------|-------------|
-| `POST /api/chat` | POST | Accepts `{ id?, messages, model? }`, streams back via AI SDK UIMessageStream. With an `id`, the chat is saved under it (the caller's own only; 404 otherwise, 429 at the token cap) |
+| `POST /api/chat` | POST | Accepts `{ id?, messages, model?, effort? }`, streams back via AI SDK UIMessageStream. With an `id`, the chat is saved under it (the caller's own only; 404 otherwise). 400 for an unknown model or unsupported effort, 409 `no_models` when the user has nothing to chat with |
+| `GET /api/models` | GET | The signed-in user's available models (id, name, provider, tools, effort levels, details), the default model, whether a gateway is connected and the AI settings URL. Never the token |
 | `GET /api/chats` | GET | The caller's titled chats, most recent first (history sidebar) |
 | `GET /api/chats/:id` | GET | One chat with its messages; 404 for a missing chat or another user's |
 | `GET /api/workflows/:id` | GET | A bug-report run's status, current step, draft, duplicates and result |
-| `POST /api/workflows/:id/decision` | POST | `{ decision: "approve" \| "reject", edits? }` for a run waiting for approval (starter only when deployed) |
-| `GET /oauth/client-metadata.json` | GET | The OAuth Client ID Metadata Document the issue tracker fetches (needs an Access bypass when deployed) |
+| `POST /api/workflows/:id/decision` | POST | `{ decision: "approve" \| "reject", edits? }` for a run waiting for approval (starter only, in every environment) |
+| `GET /oauth/client-metadata.json` | GET | The OAuth Client ID Metadata Document the issue tracker fetches (public: the one path that needs no sign-in) |
 | `GET /oauth/connect` | GET | `?return_to=/c/<id>`: starts connecting the issue tracker (authorization code + PKCE), redirecting to its persona login |
 | `GET /oauth/callback` | GET | Finishes the login, stores the encrypted tokens, and returns to `return_to` |
 | `POST /oauth/disconnect` | POST | Deletes the caller's issue-tracker tokens |
 
-The `model` field defaults to `gpt-6-luna` (`DEFAULT_MODEL`). Available models are registered in `providers.ts`:
+Models come from the signed-in user's own setup (`providers.ts`, `ai/`):
 
-| Model ID | Provider | Notes |
-|----------|----------|-------|
-| `gpt-6-luna` | OpenAI | Default, supports tools; reasoning model (default effort, reasoning not streamed); via AI Gateway, priced, cacheable |
-| `gemma4:12b` | Ollama (local) | Reasoning enabled, requires Ollama running; no price (cost shows as unknown) |
+- **Gateway models** use the gateway saved in the user's Clerk account. Ids follow the gateway's naming: `openai/gpt-6-luna`, `anthropic/claude-sonnet-5-5`, `@cf/google/gemma-4-26b-a4b-it`. Known vendors are called through their native gateway endpoints (so reasoning effort and thinking apply); other `provider/model` ids use the provider-neutral route. The catalog (`catalog` in `providers.ts`) lists display name, tool support, effort levels and an optional price; to add a hosted model, add an entry. The user's saved model is always offered, even uncatalogued.
+- **Ollama models** (`ollama/<name>`) are discovered from the user's Ollama host (`ai/ollama.ts`; locally it falls back to `OLLAMA_BASE_URL`). Thinking models offer `off` and `high`.
+- **Default model** when a request names none: the user's Ollama model if Ollama is their active backend and available, else their saved gateway model, else `@cf/google/gemma-4-26b-a4b-it`.
+- **Effort** (`off`, `low`, `medium`, `high`) maps to each provider's own setting: OpenAI `reasoningEffort`, Anthropic adaptive thinking plus `effort`, Ollama `think`.
 
 ## Saved Chats and Usage
 
-Conversations are saved in D1 (`chats`, `messages`; `migrations/0002_chats.sql`), keyed by the `useChat` id and owned by the Access user (one `local` user in development). The chat route saves when its stream ends, follow-ups and usage included. The frontend gives each chat a URL (`/c/<id>`) and lists titled chats in a sidebar.
+Conversations are saved in D1 (`chats`, `messages`; `migrations/0002_chats.sql`), keyed by the `useChat` id and owned by the Clerk user. The chat route saves when its stream ends, follow-ups and usage included. The frontend gives each chat a URL (`/c/<id>`) and lists titled chats in a sidebar.
 
 Every answer carries its usage as message metadata: input, cached input, output and reasoning tokens, plus an estimated cost. This covers every model call behind the answer (agent steps plus the follow-ups call), so it lines up with the chat's calls in the AI Gateway logs. The gateway also logs calls that aren't part of a message: guardrail moderation, and the bug-report workflow's draft call. The header shows the conversation's running total.
 
 - **Prices:** come from `price` on each model in `providers.ts` (USD per 1M tokens). A model without one has an unknown cost.
-- **Token cap:** `CHAT_TOKEN_CAP` (`wrangler.jsonc` vars, 200,000) bounds each conversation. At the cap, the route answers 429 before any model call. To try it: `--var CHAT_TOKEN_CAP:3000`.
+- **No token cap:** calls are billed to the user's own gateway, so the app sets no per-conversation budget (spend limits live on the gateway).
 - **Caching:** Gateway-routed calls are sent with `cf-aig-cache-ttl: 3600`, so an identical request (same conversation, prompt and tools) is served from AI Gateway's cache. A hit replays the original usage, so `usage.ts` reads the `cf-aig-cache-status: HIT` header: that call counts as all cached input and costs $0. OpenAI's own prompt caching (long shared prefixes) shows up as cached input at the cached rate.
 
 ## MCP — Remote Tool Federation
@@ -263,7 +263,7 @@ Only the raw client (`MCP_IMPL=raw`) supports this. To restore the demo data aft
 When deployed, there are no dev tokens: each user connects the tracker by signing in as a persona (`ISSUE_TRACKER_AUTH=oauth`, the default outside development).
 
 - **Not connected:** the issue-tracker tools and `fileBugReport` are left out, and the assistant answers with a **Connect issue tracker** link (`/oauth/connect?return_to=/c/<id>`). It opens the tracker's persona login in a new tab, which returns to the chat.
-- **Client registration:** the tracker identifies the chatbot by its Client ID Metadata Document (CIMD) at `APP_URL/oauth/client-metadata.json`. CIMD needs a public https URL the tracker can fetch, so locally the chatbot falls back to dynamic client registration (DCR), and the login page shows the name as unverified. Deployed, Access must let that one path through without login, or the tracker gets the Access login page instead.
+- **Client registration:** the tracker identifies the chatbot by its Client ID Metadata Document (CIMD) at `APP_URL/oauth/client-metadata.json`. CIMD needs a public https URL the tracker can fetch, so locally the chatbot falls back to dynamic client registration (DCR), and the login page shows the name as unverified. Deployed, that path is public (it is the one route that skips Clerk sign-in), so the tracker can fetch it.
 - **Tokens:** the access and refresh tokens are AES-GCM encrypted with `TOKEN_ENCRYPTION_KEY`, bound to the user, stored in D1 (`issue_tracker_tokens`, `migrations/0003_issue_tracker_tokens.sql`), and never sent to the browser. An access token lasts an hour and is refreshed when it expires. When the refresh token stops working (after 7 days, or a persona password change), the row is deleted and the user is offered the link again. The bug-report workflow's `dedupe` and `file` steps use the same tokens.
 
 **Try it locally.** You need `TOKEN_ENCRYPTION_KEY` in `.dev.vars`, the tracker's persona passwords in *its* `.dev.vars` (restart it after adding them), and then:
@@ -503,18 +503,17 @@ streamText() → @ai-sdk/otel → BasicTracerProvider → SimpleSpanProcessor
 
 | Variable | Required | Default | Purpose |
 |----------|----------|---------|---------|
-| `OPENAI_API_KEY` | Yes | — | OpenAI model + moderation API (simple guardrail tier) |
-| `AI_GATEWAY_ACCOUNT_ID` | Yes | `wrangler.jsonc` vars | Cloudflare account that owns the AI Gateway |
-| `AI_GATEWAY_NAME` | Yes | `wrangler.jsonc` vars | AI Gateway that OpenAI calls go through |
-| `AI_GATEWAY_TOKEN` | Yes | — | Gateway auth token (`cf-aig-authorization`), a secret |
+| `CLERK_SECRET_KEY` | Yes | — | Clerk instance secret key (dev instance locally; a Worker secret when deployed) |
+| `CLERK_PUBLISHABLE_KEY` | Yes | `wrangler.jsonc` vars | Clerk publishable key of the same instance; `.dev.vars` overrides it locally |
+| `AI_SETTINGS_URL` | No | `wrangler.jsonc` vars | The website's AI settings page, linked from reconnect and setup messages |
+| `VITE_CLERK_PUBLISHABLE_KEY` | Frontend | — | In `packages/frontend/.env.local`: the publishable key the frontend build uses |
 | `LANGFUSE_PUBLIC_KEY` | Yes | — | Langfuse telemetry |
 | `LANGFUSE_SECRET_KEY` | Yes | — | Langfuse telemetry |
 | `MCP_IMPL` | No | `raw` | MCP client implementation: `"raw"` or `"ai-sdk"` |
 | `GUARDRAIL_TIER` | No | `none` | Safety tier: `"simple"`, `"local"`, `"cloud"`, or `"none"` |
-| `OLLAMA_BASE_URL` | No | `http://localhost:11434` | Ollama URL for local guardrails and gemma4 model |
+| `OLLAMA_BASE_URL` | No | `http://localhost:11434` | Ollama URL for the local guardrail tier, and the local-development fallback when a user has no saved Ollama host |
 | `SANDBOX_PROVIDER` | No | stub | Code execution sandbox: `"e2b"`, `"cloudflare"`, or omit for stub |
 | `E2B_API_KEY` | No | — | Required when `SANDBOX_PROVIDER=e2b` |
-| `CHAT_TOKEN_CAP` | No | `wrangler.jsonc` vars (200000) | Token budget per conversation; unset or 0 means no cap |
 | `ISSUE_TRACKER_AUTH` | No | `oauth`; `dev-token` in development | How issue-tracker calls authenticate |
 | `TOKEN_ENCRYPTION_KEY` | With OAuth | — | 32 random bytes, base64 (`openssl rand -base64 32`); encrypts stored issue-tracker tokens. A secret |
 | `APP_URL` | With OAuth | `wrangler.jsonc` vars; `pnpm dev` passes `http://localhost:5173` | Public origin for the OAuth callback and client metadata URLs |

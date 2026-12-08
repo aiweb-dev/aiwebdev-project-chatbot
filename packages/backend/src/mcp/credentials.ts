@@ -2,8 +2,8 @@ import type { AppEnv } from "../types";
 
 export interface CredentialContext {
   env: AppEnv["Bindings"];
-  /** Cloudflare Access user (email or sub); null locally. */
-  userId: string | null;
+  /** The signed-in Clerk user id. */
+  userId: string;
   /** True under `wrangler dev` (request host is localhost). */
   local: boolean;
 }

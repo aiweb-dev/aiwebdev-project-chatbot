@@ -173,21 +173,18 @@ describe("access tokens with refresh on expiry", () => {
 });
 
 describe("OAuth credential source", () => {
-  it("authorizes as the Access user, or the local owner in development", async () => {
+  it("authorizes as the signed-in user", async () => {
     stubTracker(() => new Response("unexpected", { status: 500 }));
-    await connect("alice@example.com", "access-alice", "r", HOUR);
-    await connect("local", "access-local", "r", HOUR);
+    await connect("user_alice", "access-alice", "r", HOUR);
     const source = createOAuthSource({ resource: RESOURCE, now: () => 0 });
 
-    expect(await source({ env, userId: "alice@example.com", local: false })).toEqual({
+    expect(await source({ env, userId: "user_alice", local: false })).toEqual({
       authorization: "Bearer access-alice",
     });
-    expect(await source({ env, userId: null, local: true })).toEqual({ authorization: "Bearer access-local" });
   });
 
-  it("returns no credential when the user hasn't connected, or has no identity", async () => {
+  it("returns no credential when the user hasn't connected", async () => {
     const source = createOAuthSource({ resource: RESOURCE, now: () => 0 });
-    expect(await source({ env, userId: "bob@example.com", local: false })).toBeNull();
-    expect(await source({ env, userId: null, local: false })).toBeNull();
+    expect(await source({ env, userId: "user_bob", local: false })).toBeNull();
   });
 });

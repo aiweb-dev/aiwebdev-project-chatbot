@@ -72,6 +72,3 @@ export function addUsage(...usages: MessageUsage[]): MessageUsage {
 export function messageUsage(calls: ModelCall[], price: Price | undefined): MessageUsage {
   return addUsage(...calls.map((call) => callUsage(call, price)));
 }
-
-/** Tokens that count against CHAT_TOKEN_CAP. */
-export const tokenCount = (u: MessageUsage) => u.inputTokens + u.outputTokens;

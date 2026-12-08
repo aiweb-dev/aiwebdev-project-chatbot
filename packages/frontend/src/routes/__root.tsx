@@ -1,7 +1,10 @@
-import { Outlet, createRootRoute, useNavigate } from "@tanstack/react-router";
+import { Outlet, createRootRoute, useLocation, useNavigate } from "@tanstack/react-router";
+import { UserButton, useAuth } from "@clerk/react";
+import { useEffect } from "react";
 import { SquarePenIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ChatHistory } from "@/components/chat-history";
+import { signInUrl } from "@/lib/auth";
 import { ChatSessionProvider, newChatId, useChatSession, type ConversationUsage } from "@/lib/chat-session";
 
 export const Route = createRootRoute({
@@ -52,12 +55,27 @@ function Header() {
           <SquarePenIcon />
           New chat
         </Button>
+        <UserButton />
       </div>
     </header>
   );
 }
 
 function RootLayout() {
+  const { pathname } = useLocation();
+  const { isLoaded, isSignedIn } = useAuth();
+  const onSignIn = pathname === "/sign-in";
+
+  // Signed-out visitors go to sign-in and come back to the page they asked for.
+  useEffect(() => {
+    if (isLoaded && !isSignedIn && !onSignIn) {
+      window.location.assign(signInUrl());
+    }
+  }, [isLoaded, isSignedIn, onSignIn]);
+
+  if (onSignIn) return <Outlet />;
+  if (!isLoaded || !isSignedIn) return null;
+
   return (
     <ChatSessionProvider>
       <div className="h-screen flex flex-col">

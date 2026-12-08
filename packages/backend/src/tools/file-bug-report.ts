@@ -1,5 +1,6 @@
 import { tool } from "ai";
 import { z } from "zod";
+import type { Effort } from "../ai/types";
 import type { AppEnv } from "../types";
 import { MAX_LOG_CHARS } from "../workflows/bug-report";
 import { recordProgress } from "../workflows/progress";
@@ -21,7 +22,7 @@ export function issueTrackerLoaded(mcpTools: Record<string, unknown>): boolean {
  */
 export function createFileBugReportTool(
   env: AppEnv["Bindings"],
-  { userId, chatId }: { userId: string | null; chatId?: string }
+  { userId, chatId, model, effort }: { userId: string; chatId?: string; model: string; effort?: Effort }
 ) {
   return tool({
     description:
@@ -43,7 +44,7 @@ export function createFileBugReportTool(
       await recordProgress(env.DB, id, { userId, chatId: chatId ?? null, step: "redact" });
       let instance: { id: string };
       try {
-        instance = await env.BUG_REPORT.create({ id, params: { log, note, userId, chatId } });
+        instance = await env.BUG_REPORT.create({ id, params: { log, note, userId, model, effort, chatId } });
       } catch (error) {
         await env.DB.prepare("DELETE FROM bug_reports WHERE instance_id = ?").bind(id).run();
         throw error;

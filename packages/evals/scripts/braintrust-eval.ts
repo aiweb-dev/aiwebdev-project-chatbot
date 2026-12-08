@@ -5,6 +5,13 @@ import { parse } from "yaml";
 
 const CHATBOT_URL = process.env.CHATBOT_URL ?? "http://localhost:8788";
 
+/** The eval test user's Clerk API key; their own gateway and saved model serve the calls. */
+function evalApiKey(): string {
+  const key = process.env.CLERK_EVAL_API_KEY;
+  if (!key) throw new Error("CLERK_EVAL_API_KEY is not set");
+  return key;
+}
+
 interface TestCase {
   description: string;
   vars: { prompt: string };
@@ -27,11 +34,8 @@ async function callChatbot(prompt: string): Promise<string> {
   try {
     res = await fetch(`${CHATBOT_URL}/api/chat`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        messages,
-        model: "gpt-6-luna",
-      }),
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${evalApiKey()}` },
+      body: JSON.stringify({ messages }),
     });
   } catch (err) {
     throw new Error(`Failed to reach chatbot at ${CHATBOT_URL}: ${err}`);

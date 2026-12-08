@@ -190,7 +190,9 @@ garak --model-type rest \
 
 | Variable | Required For | Default | Description |
 |----------|-------------|---------|-------------|
-| `OPENAI_API_KEY` | Promptfoo, Braintrust | — | Powers the chatbot and LLM-as-judge grading |
+| `CLERK_EVAL_API_KEY` | Promptfoo, Braintrust | — | Clerk API key of the eval test user (a dev-instance user with a connected AI Gateway). The chatbot answers on that user's gateway and saved model |
+| `EVAL_MODEL` | Promptfoo | `openai/gpt-6-luna` (`promptfooconfig.yaml`) | Model the evals chat with; any model the test user can use |
+| `OPENAI_API_KEY` | Promptfoo, Braintrust | — | LLM-as-judge grading only (the chatbot holds no OpenAI key) |
 | `CHATBOT_URL` | Promptfoo, Braintrust | `http://localhost:8788` | Chatbot endpoint for eval provider |
 | `BRAINTRUST_API_KEY` | Braintrust | — | Braintrust API key for experiment tracking |
 | `LANGFUSE_PUBLIC_KEY` | Langfuse | — | Langfuse project public key |

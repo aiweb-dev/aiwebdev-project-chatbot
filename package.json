@@ -9,6 +9,7 @@
     "deploy": "pnpm run build && pnpm --filter backend run deploy"
   },
   "devDependencies": {
+    "@fission-ai/openspec": "^2.3.0",
     "concurrently": "^10.0.3"
   },
   "dependencies": {

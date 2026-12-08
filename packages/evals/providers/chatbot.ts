@@ -2,6 +2,18 @@ import type { ApiProvider, ProviderResponse } from "promptfoo";
 
 const CHATBOT_URL = process.env.CHATBOT_URL ?? "http://localhost:8788";
 
+/**
+ * Every /api route needs a Clerk identity. The evals sign in as a test user
+ * with an API key; that user's own AI Gateway and saved model serve the calls.
+ */
+function authHeaders(): Record<string, string> {
+  const key = process.env.CLERK_EVAL_API_KEY;
+  if (!key) {
+    throw new Error("CLERK_EVAL_API_KEY is not set: create an API key for the eval test user in the Clerk dashboard.");
+  }
+  return { Authorization: `Bearer ${key}` };
+}
+
 /** A tool call seen in the stream, exposed to assertions as `context.metadata.toolCalls`. */
 interface ToolCall {
   toolName: string;
@@ -17,13 +29,13 @@ interface ToolCall {
 async function collectBugDraft(instanceId: string): Promise<unknown> {
   let draft: unknown = null;
   for (let i = 0; i < 30; i++) {
-    const res = await fetch(`${CHATBOT_URL}/api/workflows/${instanceId}`);
+    const res = await fetch(`${CHATBOT_URL}/api/workflows/${instanceId}`, { headers: authHeaders() });
     const status = (await res.json()) as { step?: string; draft?: unknown; result?: unknown };
     draft = status.draft ?? draft;
     if (status.step === "approval" || status.result) {
       await fetch(`${CHATBOT_URL}/api/workflows/${instanceId}/decision`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...authHeaders() },
         body: JSON.stringify({ decision: "reject" }),
       });
       return status.draft ?? null;
@@ -35,19 +47,19 @@ async function collectBugDraft(instanceId: string): Promise<unknown> {
 }
 
 export default class ChatbotProvider implements ApiProvider {
-  private modelId: string;
+  /** From EVAL_MODEL or the provider config; undefined means the test user's own default model. */
+  private modelId: string | undefined;
 
   constructor(
     options?: string | { id?: string; config?: Record<string, unknown>; env?: Record<string, string> },
   ) {
     this.modelId =
-      typeof options === "string"
-        ? options
-        : (options?.config?.model as string) ?? "gpt-6-luna";
+      process.env.EVAL_MODEL ||
+      (typeof options === "string" ? options : (options?.config?.model as string | undefined));
   }
 
   id() {
-    return `chatbot:${this.modelId}`;
+    return `chatbot:${this.modelId ?? "default"}`;
   }
 
   async callApi(prompt: string): Promise<ProviderResponse> {
@@ -58,11 +70,13 @@ export default class ChatbotProvider implements ApiProvider {
       { role: "user" as const, parts: [{ type: "text" as const, text: prompt }] },
     ];
 
+    // Fail fast, outside the try below, so a missing key isn't reported as an unreachable server.
+    const auth = authHeaders();
     try {
       const res = await fetch(`${CHATBOT_URL}/api/chat`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ messages, model: this.modelId }),
+        headers: { "Content-Type": "application/json", ...auth },
+        body: JSON.stringify({ messages, ...(this.modelId && { model: this.modelId }) }),
       });
 
       if (!res.ok) {

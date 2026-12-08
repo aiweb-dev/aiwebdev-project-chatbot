@@ -100,3 +100,21 @@ describe("wantsTitle", () => {
     expect(wantsTitle(first, true)).toBe(false);
   });
 });
+
+describe("endWithUserTurn", () => {
+  it("keeps a conversation that already ends on a user turn", async () => {
+    const { endWithUserTurn } = await import("./followups");
+    const messages = [{ role: "user" as const, content: "hi" }];
+    expect(endWithUserTurn(messages)).toBe(messages);
+  });
+
+  it("adds a user turn after an answer", async () => {
+    const { endWithUserTurn } = await import("./followups");
+    const out = endWithUserTurn([
+      { role: "user", content: "hi" },
+      { role: "assistant", content: "hello" },
+    ]);
+    expect(out.at(-1)?.role).toBe("user");
+    expect(out).toHaveLength(3);
+  });
+});
