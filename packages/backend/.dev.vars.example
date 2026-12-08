@@ -29,6 +29,14 @@ ENVIRONMENT=development
 ISSUE_TRACKER_URL=http://localhost:8787/mcp
 APP_URL=http://localhost:5173
 
+# Your AI Gateway for local development, for when your Clerk user has no gateway
+# saved in its metadata (for example, you use your own Clerk app). Metadata that
+# exists wins, and these are ignored unless ENVIRONMENT=development.
+# AI_GATEWAY_ACCOUNT_ID=       # 32-character Cloudflare account id
+# AI_GATEWAY_ID=default
+# AI_GATEWAY_TOKEN=            # a token with the AI Gateway Run permission
+# AI_MODEL=openai/gpt-6-luna   # optional default model
+
 # Issue-tracker auth: dev-token (default locally) or oauth (per-user login,
 # the default when deployed; needs TOKEN_ENCRYPTION_KEY)
 # ISSUE_TRACKER_AUTH=oauth

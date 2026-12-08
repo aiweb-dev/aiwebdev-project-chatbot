@@ -64,6 +64,26 @@ export function parseAISettings(publicMetadata: unknown, privateMetadata: unknow
   };
 }
 
+/**
+ * Development only: a learner with their own Clerk app has no website-written
+ * metadata, so the gateway (and optionally a model) can come from `.dev.vars`.
+ * Metadata that exists always wins, and nothing here applies when deployed.
+ */
+export function withDevFallback(settings: AISettings, env: AppEnv["Bindings"]): AISettings {
+  if (env.ENVIRONMENT !== "development") return settings;
+  const fromEnv = optional(gatewaySchema)({
+    accountId: env.AI_GATEWAY_ACCOUNT_ID,
+    gatewayId: env.AI_GATEWAY_ID ?? undefined,
+    token: env.AI_GATEWAY_TOKEN,
+  });
+  const model = settings.model ?? optional(modelName)(env.AI_MODEL);
+  return {
+    ...settings,
+    gateway: settings.gateway ?? (fromEnv && { accountId: fromEnv.accountId, gatewayId: fromEnv.gatewayId, token: fromEnv.token }),
+    model,
+  };
+}
+
 type UserMetadata = { publicMetadata: unknown; privateMetadata: unknown };
 export type FetchUser = (env: AppEnv["Bindings"], userId: string) => Promise<UserMetadata>;
 
@@ -91,7 +111,7 @@ export async function resolveAISettings(
   const hit = cache.get(userId);
   if (hit && hit.expires > now()) return hit.settings;
   const user = await fetchUser(env, userId);
-  const settings = parseAISettings(user.publicMetadata, user.privateMetadata);
+  const settings = withDevFallback(parseAISettings(user.publicMetadata, user.privateMetadata), env);
   cache.set(userId, { settings, expires: now() + SETTINGS_TTL_MS });
   return settings;
 }

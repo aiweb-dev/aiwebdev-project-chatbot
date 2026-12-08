@@ -47,6 +47,11 @@ export type AppEnv = {
     CLERK_PUBLISHABLE_KEY: string;
     /** The website's AI settings page, where users connect a gateway (wrangler.jsonc vars) */
     AI_SETTINGS_URL?: string;
+    /** Development only: gateway for a user whose Clerk metadata has none (see ai/settings.ts) */
+    AI_GATEWAY_ACCOUNT_ID?: string;
+    AI_GATEWAY_ID?: string;
+    AI_GATEWAY_TOKEN?: string;
+    AI_MODEL?: string;
   };
   Variables: {
     /** The signed-in Clerk user (set by auth/clerk.ts) */

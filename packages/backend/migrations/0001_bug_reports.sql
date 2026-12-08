@@ -3,7 +3,7 @@
 -- step, the draft and the duplicates live here (design §7).
 CREATE TABLE IF NOT EXISTS bug_reports (
   instance_id TEXT PRIMARY KEY,
-  user_id     TEXT,             -- Access identity of the starter; NULL locally
+  user_id     TEXT,             -- Clerk user id of the starter
   chat_id     TEXT,
   step        TEXT NOT NULL,    -- redact | draft | dedupe | approval | file | done
   draft       TEXT,             -- BugDraft JSON

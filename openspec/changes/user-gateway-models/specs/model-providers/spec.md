@@ -17,6 +17,17 @@ The backend SHALL read the signed-in user's AI Gateway connection (account id, g
 - **WHEN** a user replaces their gateway token on the course website
 - **THEN** the chatbot uses the new token within 60 seconds, without the user signing in again
 
+### Requirement: Development fallback for the gateway connection
+When `ENVIRONMENT` is `development` and the user's Clerk account holds no gateway connection, the backend SHALL use the gateway in `AI_GATEWAY_ACCOUNT_ID`, `AI_GATEWAY_ID` (default `default`) and `AI_GATEWAY_TOKEN`, and `AI_MODEL` as the saved model when the user has none. Values that fail the same validation as the website's MUST count as not set. Metadata that exists SHALL always win, and the fallback MUST NOT apply in any other environment.
+
+#### Scenario: Learner with their own Clerk app
+- **WHEN** a signed-in learner whose Clerk account has no AI metadata runs `pnpm dev` with a gateway in `.dev.vars`
+- **THEN** their chats and `/api/models` use that gateway
+
+#### Scenario: Deployed
+- **WHEN** the same variables are present but `ENVIRONMENT` is not `development`
+- **THEN** they are ignored and a user without metadata sees the setup message
+
 ### Requirement: Gateway token stays on the server
 The user's gateway token MUST NOT appear in any response, stream part, saved message, workflow parameter, log line or trace attribute.
 

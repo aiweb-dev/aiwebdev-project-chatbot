@@ -2,9 +2,8 @@
 -- (useChat), so user_id is set on first save and checked on every request.
 CREATE TABLE IF NOT EXISTS chats (
   id          TEXT PRIMARY KEY,
-  user_id     TEXT NOT NULL,     -- Access identity; "local" in local development
+  user_id     TEXT NOT NULL,     -- Clerk user id of the owner
   title       TEXT,              -- from the first answer's follow-ups; untitled chats stay out of the sidebar
-  token_total INTEGER NOT NULL DEFAULT 0,  -- every model call the chat made, for CHAT_TOKEN_CAP
   updated_at  INTEGER NOT NULL
 );
 

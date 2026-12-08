@@ -59,6 +59,7 @@ type AISettings = {
 
 - It calls `clerk.users.getUser(userId)` and validates both metadata objects with Zod. It copies the website's field rules (32-hex account id, gateway id pattern, token without whitespace); a malformed value counts as "not configured".
 - **Per-isolate cache:** a `Map<userId, { settings, expires }>` with a **60-second** TTL. This limits Backend API calls, which are rate limited, to about one per user per minute per isolate. It also bounds how long a rotated token goes unnoticed, which is the 60-second scenario in the spec.
+- **Development fallback:** `withDevFallback` fills a missing gateway and model from `.dev.vars` (`AI_GATEWAY_ACCOUNT_ID`, `AI_GATEWAY_ID`, `AI_GATEWAY_TOKEN`, `AI_MODEL`), only when `ENVIRONMENT=development`. A learner with their own Clerk app has no website-written metadata, so this is how their gateway reaches the chatbot. Metadata that exists wins, and nothing applies when deployed.
 - **Failure handling:** a gateway auth failure (401/403 from the gateway) evicts the entry, so the next request re-reads Clerk.
 - **Who calls it:** the chat route, `/api/models`, the guardrail middleware and the workflow's draft step. The workflow passes `owner` in its params and resolves credentials inside the step, so tokens never enter params or step outputs.
 
@@ -168,9 +169,11 @@ How each provider maps effort (exact option names to be checked against the inst
 
 ### D8. Data reset
 
-**Migration `0004_clerk_owners.sql`:**
-- deletes every row from `messages`, `chats`, `bug_reports` and `issue_tracker_tokens`;
-- drops `chats.token_total`.
+**Applied to production (2026-12-08) as `0004_clerk_owners.sql`:**
+- deleted every row from `messages`, `chats`, `bug_reports` and `issue_tracker_tokens`;
+- dropped `chats.token_total`.
+
+**As built:** the file is no longer in the repo. A fresh database has no Access-era rows, and `token_total` is never created, so `0002_chats.sql` omits the column and nothing needs wiping. Wrangler tracks applied migrations by name and ignores an applied one whose file is gone (checked with `migrations list` and `apply`), so production keeps its record and its schema matches a fresh database's.
 
 **Code removed:** the token-cap check, `CHAT_TOKEN_CAP` and the `local` owner fallback.
 

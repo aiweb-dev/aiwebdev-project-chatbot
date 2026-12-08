@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { clearAISettingsCache, evictAISettings, resolveAISettings, SETTINGS_TTL_MS } from "./settings";
+import { clearAISettingsCache, evictAISettings, resolveAISettings, SETTINGS_TTL_MS, withDevFallback } from "./settings";
 import type { AppEnv } from "../types";
 
 const env = {} as AppEnv["Bindings"];
@@ -72,5 +72,43 @@ describe("resolveAISettings", () => {
     evictAISettings("user_1");
     await resolveAISettings(env, "user_1", { fetchUser });
     expect(fetchUser).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("withDevFallback", () => {
+  const none = { gateway: null, provider: null, model: null, ollamaHost: null, ollamaModel: null };
+  const dev = {
+    ENVIRONMENT: "development",
+    AI_GATEWAY_ACCOUNT_ID: gateway.accountId,
+    AI_GATEWAY_ID: gateway.gatewayId,
+    AI_GATEWAY_TOKEN: gateway.token,
+    AI_MODEL: "openai/gpt-6-luna",
+  } as AppEnv["Bindings"];
+
+  it("fills a missing gateway and model from the environment in development", () => {
+    expect(withDevFallback(none, dev)).toMatchObject({ gateway, model: "openai/gpt-6-luna" });
+  });
+
+  it("defaults the gateway id, and ignores an incomplete or malformed gateway", () => {
+    const { AI_GATEWAY_ID: _id, ...noId } = dev;
+    expect(withDevFallback(none, noId as AppEnv["Bindings"]).gateway).toEqual({ ...gateway, gatewayId: "default" });
+    expect(withDevFallback(none, { ...dev, AI_GATEWAY_ACCOUNT_ID: "nope" }).gateway).toBeNull();
+    expect(withDevFallback(none, { ENVIRONMENT: "development" } as AppEnv["Bindings"]).gateway).toBeNull();
+  });
+
+  it("never overrides what the user's metadata has", () => {
+    const own = { ...none, gateway: { ...gateway, token: "own-token" }, model: "anthropic/claude-sonnet-5-5" };
+    expect(withDevFallback(own, dev)).toEqual(own);
+  });
+
+  it("does nothing when deployed", () => {
+    expect(withDevFallback(none, { ...dev, ENVIRONMENT: "production" })).toEqual(none);
+    expect(withDevFallback(none, { ...dev, ENVIRONMENT: undefined })).toEqual(none);
+  });
+
+  it("is applied by resolveAISettings, so a user with no metadata still gets the gateway", async () => {
+    clearAISettingsCache();
+    const settings = await resolveAISettings(dev, "user_learner", { fetchUser: async () => user() });
+    expect(settings.gateway).toEqual(gateway);
   });
 });
