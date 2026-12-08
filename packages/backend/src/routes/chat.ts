@@ -11,6 +11,7 @@ import { mapGatewayError } from "../ai/gateway";
 import { evictAISettings } from "../ai/settings";
 import { isEffort } from "../ai/types";
 import { customModel, loadUserModels } from "../providers";
+import { buildSystemPrompt } from "../prompts/system";
 
 const chat = new Hono<AppEnv>();
 
@@ -46,7 +47,7 @@ chat.post("/chat", async (c) => {
 
   const result = streamText({
     model,
-    system: "You are a helpful assistant.",
+    system: buildSystemPrompt(),
     messages: await convertToModelMessages(messages),
     providerOptions: config.options(effort),
     // Fires when the client stops the reply or goes away
