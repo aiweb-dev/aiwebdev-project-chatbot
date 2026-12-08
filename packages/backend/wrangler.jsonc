@@ -8,7 +8,7 @@
   "compatibility_flags": ["nodejs_compat", "enable_request_signal"],
 
   // 8787 is reserved for the course's issue-tracker MCP server, which rejects any
-  // other Host. The Vite proxy points here.
+  // other Host. The Vite proxy and the evals provider point here.
   "dev": {
     "port": 8788
   },

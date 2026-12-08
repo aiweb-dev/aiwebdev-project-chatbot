@@ -7,7 +7,7 @@ import { errorMessage } from "../logging";
 export type Authenticator = (request: Request, env: AppEnv["Bindings"]) => Promise<string | null>;
 
 /**
- * Accepts a Clerk session token (browser) or API key (scripts).
+ * Accepts a Clerk session token (browser) or API key (evals, scripts).
  */
 export const authenticateWithClerk: Authenticator = async (request, env) => {
   const clerk = createClerkClient({
