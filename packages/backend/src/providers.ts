@@ -2,6 +2,7 @@ import type { LanguageModel, streamText } from "ai";
 import { createOllama } from "ollama-ai-provider-v2";
 import { gatewayModel } from "./ai/gateway";
 import { modelName, resolveAISettings } from "./ai/settings";
+import type { RecordLog } from "./logging";
 import { discoverOllama, ollamaHostFor, type OllamaModel } from "./ai/ollama";
 import type { AISettings } from "./ai/settings";
 import type { Effort } from "./ai/types";
@@ -21,6 +22,7 @@ export type ResolvedModel = {
   efforts: Effort[];
   defaultEffort?: Effort;
   sendReasoning: boolean;
+  telemetryId: string;
   details?: { parameterSize?: string; quantization?: string };
   /** Provider options for an effort level (undefined: the model has no effort control). */
   options(effort?: Effort): ProviderOptions;
@@ -100,6 +102,14 @@ export const catalog: Record<string, CatalogEntry> = {
   },
 };
 
+const TELEMETRY_IDS: Record<Provider, string> = {
+  openai: "openai-chat",
+  anthropic: "anthropic-chat",
+  "workers-ai": "workers-ai-chat",
+  ollama: "ollama-chat",
+  gateway: "gateway-chat",
+};
+
 function providerOf(modelId: string): Provider {
   if (modelId.startsWith("openai/")) return "openai";
   if (modelId.startsWith("anthropic/")) return "anthropic";
@@ -119,6 +129,7 @@ function gatewayResolved(settings: AISettings, id: string, entry?: CatalogEntry)
     efforts: entry?.efforts ?? [],
     defaultEffort: entry?.defaultEffort,
     sendReasoning: entry?.sendReasoning ?? false,
+    telemetryId: TELEMETRY_IDS[provider],
     options: (effort) => (effort && entry?.options ? entry.options(effort) : undefined),
     create: () => gatewayModel(settings.gateway!, id),
   };
@@ -134,6 +145,7 @@ function ollamaResolved(host: string, model: OllamaModel): ResolvedModel {
     efforts: model.efforts,
     defaultEffort: model.defaultEffort,
     sendReasoning: model.efforts.length > 0,
+    telemetryId: TELEMETRY_IDS.ollama,
     details: model.details,
     // The Ollama provider only switches thinking on or off.
     options: (effort) => (effort && model.efforts.length ? { ollama: { think: effort !== "off" } } : undefined),
@@ -142,14 +154,14 @@ function ollamaResolved(host: string, model: OllamaModel): ResolvedModel {
 }
 
 /** Everything the user can chat with: the gateway catalog (plus their saved model) and their Ollama models. */
-export async function listModels(env: AppEnv["Bindings"], settings: AISettings): Promise<ResolvedModel[]> {
+export async function listModels(env: AppEnv["Bindings"], settings: AISettings, log?: RecordLog): Promise<ResolvedModel[]> {
   const models: ResolvedModel[] = [];
   if (settings.gateway) {
     for (const [id, entry] of Object.entries(catalog)) models.push(gatewayResolved(settings, id, entry));
     if (settings.model && !Object.hasOwn(catalog, settings.model)) models.push(gatewayResolved(settings, settings.model));
   }
   const host = ollamaHostFor(settings, env);
-  if (host) models.push(...(await discoverOllama(host)).map((m) => ollamaResolved(host, m)));
+  if (host) models.push(...(await discoverOllama(host, { log })).map((m) => ollamaResolved(host, m)));
   return models;
 }
 
@@ -187,9 +199,9 @@ export function resolveEffort(
 }
 
 /** The user's settings, their available models and the id a request without `model` uses. */
-export async function loadUserModels(env: AppEnv["Bindings"], userId: string) {
+export async function loadUserModels(env: AppEnv["Bindings"], userId: string, log?: RecordLog) {
   const settings = await resolveAISettings(env, userId);
-  const models = await listModels(env, settings);
+  const models = await listModels(env, settings, log);
   const preferred = defaultModelId(settings, models);
   // An Ollama-only user has no gateway, so the Workers AI fallback isn't available to them.
   const defaultModel = models.some((m) => m.id === preferred) ? preferred : (models[0]?.id ?? null);

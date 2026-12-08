@@ -41,11 +41,16 @@ export function endWithUserTurn(messages: ModelMessage[]): ModelMessage[] {
     : [...messages, { role: "user", content: "Now give the follow-up prompts." }];
 }
 
+type GenerateTextArgs = Parameters<typeof generateText>[0];
+
 export async function generateFollowups({
   model,
   messages,
   withTitle,
   abortSignal,
+  runtimeContext,
+  telemetry,
+  onError,
 }: {
   model: LanguageModel;
   /** The conversation so far, including the answer that just finished. */
@@ -53,6 +58,11 @@ export async function generateFollowups({
   withTitle: boolean;
   /** The chat request's signal: a client that stops or leaves cancels this call too. */
   abortSignal?: AbortSignal;
+  /** The turn's telemetry context, so this call's spans join the answer's session. */
+  runtimeContext?: GenerateTextArgs["runtimeContext"];
+  telemetry?: GenerateTextArgs["telemetry"];
+  /** Told why the call or its output failed; the answer stands either way. */
+  onError?: (error: unknown) => void;
 }): Promise<Followups | null> {
   try {
     const { output } = await generateText({
@@ -65,11 +75,13 @@ export async function generateFollowups({
       messages: endWithUserTurn(messages),
       output: Output.object({ schema: followupsSchema(withTitle), name: "followups" }),
       abortSignal,
+      ...(runtimeContext && { runtimeContext }),
+      ...(telemetry && { telemetry }),
     });
     return parseFollowups(output, withTitle);
   } catch (error) {
     // Malformed or refused output is dropped silently: the answer stands on its own.
-    console.warn("Follow-up generation failed:", error);
+    onError?.(error);
     return null;
   }
 }

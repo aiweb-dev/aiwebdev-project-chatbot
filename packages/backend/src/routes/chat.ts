@@ -12,7 +12,9 @@ import { mapGatewayError } from "../ai/gateway";
 import { evictAISettings } from "../ai/settings";
 import { isEffort } from "../ai/types";
 import { customModel, loadUserModels } from "../providers";
-import { buildSystemPrompt } from "../prompts/system";
+import { buildSystemPrompt, SYSTEM_PROMPT_VERSION } from "../prompts/system";
+import { flushTelemetry } from "../telemetry";
+import { errorMessage, requestLog } from "../logging";
 import { generateFollowups, isFirstExchange } from "../structured/followups";
 
 const chat = new Hono<AppEnv>();
@@ -22,15 +24,18 @@ chat.post("/chat", async (c) => {
     messages,
     model: requestedModel,
     effort: requestedEffort,
+    id: rawChatId,
   } = (await c.req.json()) as {
     messages: UIMessage[];
     model?: string;
     effort?: unknown;
+    id?: unknown;
   };
   const userId = c.get("userId");
+  const log = requestLog(c);
 
   // The same resolution /api/models uses, so the two can't disagree.
-  const { settings, models: available, defaultModel } = await loadUserModels(c.env, userId);
+  const { settings, models: available, defaultModel } = await loadUserModels(c.env, userId, log);
   const modelId = requestedModel ?? defaultModel;
   if (!modelId) return c.json({ error: "no_models", setupUrl: c.env.AI_SETTINGS_URL ?? null }, 409);
   const config = available.find((m) => m.id === modelId) ?? customModel(settings, modelId);
@@ -44,13 +49,33 @@ chat.post("/chat", async (c) => {
     }
     effort = requestedEffort;
   }
+  const chatId = typeof rawChatId === "string" && rawChatId.length <= 200 ? rawChatId : undefined;
+  log.set({ chat: { ...(chatId && { id: chatId }), model: modelId, ...(effort && { effort }) } });
 
   // Fires when the client stops the reply or goes away (`enable_request_signal`).
   // Generation stops with it.
   const abortSignal = c.req.raw.signal;
 
+  // The trace is flushed once, whether the answer ends or is aborted.
+  let cleanedUp: Promise<unknown> | undefined;
+  const cleanup = () => (cleanedUp ??= flushTelemetry());
+
   const model = config.create();
   const modelMessages = await convertToModelMessages(messages);
+
+  // One telemetry context for every model call behind this message, so the
+  // follow-up call lands in the same Langfuse session as the answer.
+  const runtimeContext = {
+    promptVersion: SYSTEM_PROMPT_VERSION,
+    ...(chatId && { sessionId: chatId }),
+    userId,
+    model: modelId,
+    ...(effort && { effort }),
+  };
+  const telemetry = {
+    functionId: config.telemetryId,
+    includeRuntimeContext: { sessionId: true, userId: true, promptVersion: true, model: true, effort: true },
+  };
 
   const result = streamText({
     model,
@@ -58,6 +83,14 @@ chat.post("/chat", async (c) => {
     messages: modelMessages,
     providerOptions: config.options(effort),
     abortSignal,
+    runtimeContext,
+    telemetry,
+    onEnd() {
+      c.executionCtx.waitUntil(cleanup());
+    },
+    onAbort() {
+      c.executionCtx.waitUntil(cleanup());
+    },
   });
 
   // Gateway failures become one safe message; the token never leaves the server.
@@ -69,6 +102,11 @@ chat.post("/chat", async (c) => {
 
   const stream = createUIMessageStream({
     onError: onModelError,
+    // The follow-up call ends after the answer's flush, so export again once
+    // the message is done.
+    onEnd: () => {
+      c.executionCtx.waitUntil(flushTelemetry());
+    },
     execute: async ({ writer }) => {
       writer.merge(
         toUIMessageStream({
@@ -97,6 +135,9 @@ chat.post("/chat", async (c) => {
         messages: [...modelMessages, ...answer],
         withTitle,
         abortSignal,
+        runtimeContext,
+        telemetry,
+        onError: (error) => log.warn("Follow-up generation failed", { followups: { error: errorMessage(error) } }),
       });
       if (abortSignal.aborted) return;
       if (followups) writer.write({ type: "data-followups", data: followups });

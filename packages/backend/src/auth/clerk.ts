@@ -1,6 +1,7 @@
 import { createClerkClient } from "@clerk/backend";
 import type { MiddlewareHandler } from "hono";
 import type { AppEnv } from "../types";
+import { errorMessage } from "../logging";
 
 /** Resolves a request to the Clerk user id it acts for, or null when unauthenticated. */
 export type Authenticator = (request: Request, env: AppEnv["Bindings"]) => Promise<string | null>;
@@ -28,14 +29,20 @@ export const authenticateWithClerk: Authenticator = async (request, env) => {
  */
 export function requireUser(authenticate: Authenticator = authenticateWithClerk): MiddlewareHandler<AppEnv> {
   return async (c, next) => {
+    const log = c.get("log");
     let userId: string | null = null;
+    let failure: string | undefined;
     try {
       userId = await authenticate(c.req.raw, c.env);
     } catch (error) {
-      console.warn("Clerk authentication failed:", error instanceof Error ? error.message : "unknown error");
+      failure = errorMessage(error);
     }
-    if (!userId) return c.json({ error: "auth_required" }, 401);
+    if (!userId) {
+      log?.set({ auth: { ok: false, reason: failure ?? "no valid session or API key" } });
+      return c.json({ error: "auth_required" }, 401);
+    }
     c.set("userId", userId);
+    log?.set({ user: { id: userId } });
     return next();
   };
 }

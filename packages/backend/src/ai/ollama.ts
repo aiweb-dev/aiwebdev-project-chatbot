@@ -1,6 +1,7 @@
 import type { AppEnv } from "../types";
 import type { AISettings } from "./settings";
 import type { Effort } from "./types";
+import { errorMessage, type RecordLog } from "../logging";
 
 export type OllamaModel = {
   /** `ollama/<name>` */
@@ -46,7 +47,7 @@ export const clearOllamaCache = () => cache.clear();
  */
 export async function discoverOllama(
   host: string,
-  { fetchImpl = fetch, now = Date.now }: { fetchImpl?: typeof fetch; now?: () => number } = {}
+  { fetchImpl = fetch, now = Date.now, log }: { fetchImpl?: typeof fetch; now?: () => number; log?: RecordLog } = {}
 ): Promise<OllamaModel[]> {
   const hit = cache.get(host);
   if (hit && hit.expires > now()) return hit.models;
@@ -86,7 +87,7 @@ export async function discoverOllama(
         })
     );
   } catch (error) {
-    console.warn("Ollama discovery failed:", error instanceof Error ? error.message : "unknown error");
+    log?.warn("Ollama discovery failed", { ollama: { discoveryError: errorMessage(error) } });
     models = [];
   }
   cache.set(host, { models, expires: now() + OLLAMA_CACHE_TTL_MS });

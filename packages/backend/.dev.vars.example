@@ -13,6 +13,10 @@
 CLERK_SECRET_KEY=sk_test_your-clerk-secret-key
 CLERK_PUBLISHABLE_KEY=pk_test_your-clerk-publishable-key
 
+# Langfuse tracing (https://langfuse.com → project settings → API keys)
+LANGFUSE_PUBLIC_KEY=pk-lf-your-public-key
+LANGFUSE_SECRET_KEY=sk-lf-your-secret-key
+
 # --- Optional ---------------------------------------------------------------
 
 # `pnpm dev` already passes this with --var. Set it here too if you run
@@ -25,6 +29,9 @@ ENVIRONMENT=development
 # AI_GATEWAY_ID=default
 # AI_GATEWAY_TOKEN=            # a token with the AI Gateway Run permission
 # AI_MODEL=openai/gpt-6-luna   # optional default model
+
+# Langfuse region host (default: https://us.cloud.langfuse.com)
+LANGFUSE_BASE_URL=https://us.cloud.langfuse.com
 
 # Ollama URL: local-development fallback when your user has no saved Ollama host
 OLLAMA_BASE_URL=http://localhost:11434

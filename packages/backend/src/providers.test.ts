@@ -83,9 +83,9 @@ describe("effort → provider options", () => {
 });
 
 describe("the user's saved model", () => {
-  it("is offered when uncatalogued: tools on, no efforts", async () => {
+  it("is offered when uncatalogued: tools on, no efforts, gateway telemetry", async () => {
     const model = await find("groq/llama-4-scout", settings({ model: "groq/llama-4-scout" }));
-    expect(model).toMatchObject({ supportsTools: true, efforts: [] });
+    expect(model).toMatchObject({ supportsTools: true, efforts: [], telemetryId: "gateway-chat" });
     expect(model.options("high")).toBeUndefined();
   });
 
@@ -107,7 +107,7 @@ describe("ollama models", () => {
     );
     const s = settings({ gateway: null, ollamaHost: "https://tunnel.example" });
     const qwen = await find("ollama/qwen3:8b", s);
-    expect(qwen).toMatchObject({ source: "ollama", supportsTools: true });
+    expect(qwen).toMatchObject({ source: "ollama", telemetryId: "ollama-chat", supportsTools: true });
     expect(qwen.options("off")).toEqual({ ollama: { think: false } });
     expect(qwen.options("high")).toEqual({ ollama: { think: true } });
   });
