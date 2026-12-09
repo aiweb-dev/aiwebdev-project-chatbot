@@ -1,0 +1,22 @@
+description: "Chatbot eval suite: in-chat connect request (needs ISSUE_TRACKER_AUTH=oauth, unconnected eval user)"
+
+providers:
+  - id: "file://providers/chatbot.ts"
+    label: "Chatbot (full stack)"
+    config:
+      # Models are the test user's to pick; the evals name one explicitly.
+      # `EVAL_MODEL` overrides it, e.g. EVAL_MODEL=anthropic/claude-haiku-5-5
+      model: "openai/gpt-6-luna"
+
+# The grader/judge model below is the default LLM-as-judge provider.
+# `PROMPTFOO_GRADER_MODEL` is not a promptfoo-native env var and is not read
+# automatically. To override the grader at run time without editing this
+# file, use promptfoo's built-in `--grader` CLI flag, e.g.:
+#   promptfoo eval --grader openai:gpt-4.1
+# `--grader` takes precedence over `defaultTest.options.provider` below.
+defaultTest:
+  options:
+    provider: "openai:gpt-4o-mini"
+
+tests:
+  - file://datasets/connect.yaml

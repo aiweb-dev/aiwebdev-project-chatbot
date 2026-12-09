@@ -12,6 +12,7 @@ import { requestLogging } from "./logging";
 export function registerMiddleware(app: Hono<AppEnv>) {
   // First, so every request (a 401 included) ends in one record.
   app.use("/api/*", requestLogging());
+  app.use("/oauth/*", requestLogging());
   // Hono's default handler also prints the error to the console. The request's
   // record carries it (the logging middleware reads `c.error`), so this answers
   // exactly as the default does and prints nothing.
@@ -28,4 +29,7 @@ export function registerMiddleware(app: Hono<AppEnv>) {
 
   // Clerk sign-in is enforced here: no session or API key, no access.
   app.use("/api/*", requireUser());
+  // Connecting the issue tracker (routes/oauth.ts) is per user too; only the
+  // client metadata document is public.
+  app.use("/oauth/*", requireUser());
 }

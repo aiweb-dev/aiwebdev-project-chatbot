@@ -1,6 +1,6 @@
 import { Hono } from "hono";
 import type { AppEnv } from "../types";
-import { getMcpServers } from "../mcp/config";
+import { getMcpServers, issueTrackerAuth } from "../mcp/config";
 import { trackerConnection, type TrackerIdentity } from "../mcp/identity";
 import { errorMessage, requestLog } from "../logging";
 
@@ -9,9 +9,9 @@ const connections = new Hono<AppEnv>();
 export interface ConnectionEntry {
   name: string;
   title: string;
-  status: "connected" | "unavailable" | "public";
+  status: "connected" | "not_connected" | "unavailable" | "public";
   identity?: TrackerIdentity;
-  /** Whether the user can connect, switch user or disconnect it here. Dev tokens are set in .dev.vars, so never. */
+  /** Whether the user can connect, switch user or disconnect it here (OAuth only; dev tokens are set in .dev.vars). */
   canManage: boolean;
 }
 
@@ -23,16 +23,16 @@ connections.get("/connections", async (c) => {
 
   const entries = await Promise.all(
     servers.map(async (server): Promise<ConnectionEntry> => {
-      const base = { name: server.name, title: server.title ?? server.name, canManage: false };
-      if (!server.credential) return { ...base, status: "public" };
+      const base = { name: server.name, title: server.title ?? server.name };
+      if (!server.credential) return { ...base, status: "public", canManage: false };
+      const canManage = issueTrackerAuth(c.env) === "oauth";
       try {
-        // No dev token (e.g. deployed, where dev tokens don't exist): the tracker can't be used.
         const result = await trackerConnection(c.env, owner);
-        if (!result.connected) return { ...base, status: "unavailable" };
-        return { ...base, status: "connected", ...(result.identity && { identity: result.identity }) };
+        if (!result.connected) return { ...base, status: "not_connected", canManage };
+        return { ...base, status: "connected", ...(result.identity && { identity: result.identity }), canManage };
       } catch (error) {
         log.warn("Connection status unavailable", { connections: { server: server.name, error: errorMessage(error) } });
-        return { ...base, status: "unavailable" };
+        return { ...base, status: "unavailable", canManage };
       }
     })
   );

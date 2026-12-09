@@ -1,7 +1,7 @@
 import type { UIMessage } from "ai";
 import { hasVisibleParts } from "./progress";
 
-/** The error a tool call cut off by Stop is closed with. */
+/** The backend's `STOPPED_TOOL_ERROR` (routes/chat.ts): both sides close a cut-off call the same way. */
 export const STOPPED_TOOL_ERROR = "Stopped by the user.";
 
 const isToolPart = (part: UIMessage["parts"][number]) => part.type.startsWith("tool-") || part.type === "dynamic-tool";
@@ -23,9 +23,9 @@ export function closeUnfinishedToolCalls<M extends UIMessage>(message: M): M {
 }
 
 /**
- * The conversation after the user pressed Stop: a reply that showed nothing
- * is dropped, and one that did keeps its parts with any cut-off tool call
- * closed. `stoppedId` is the reply to mark.
+ * The conversation after the user pressed Stop, matching what the backend
+ * saves: a reply that showed nothing is dropped, and one that did keeps its
+ * parts with any cut-off tool call closed. `stoppedId` is the reply to mark.
  */
 export function afterStop<M extends UIMessage>(messages: M[]): { messages: M[]; stoppedId?: string } {
   const last = messages.at(-1);

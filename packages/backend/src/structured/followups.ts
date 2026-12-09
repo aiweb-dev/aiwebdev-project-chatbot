@@ -31,6 +31,16 @@ export function isFirstExchange(messages: { role: string }[]): boolean {
 }
 
 /**
+ * Whether this answer should come with a title. A saved chat asks until it
+ * has one: its first answer may have paused for a confirmation (the
+ * continuation isn't a first exchange) or had its follow-ups dropped. Without
+ * a saved chat, only the first exchange gets one.
+ */
+export function wantsTitle(messages: { role: string }[], chatTitled?: boolean): boolean {
+  return chatTitled === undefined ? isFirstExchange(messages) : !chatTitled;
+}
+
+/**
  * Some providers (Workers AI's chat templates) refuse a conversation that ends
  * on an assistant message. The follow-up call always follows an answer, so it
  * ends with a user turn that asks for the suggestions.

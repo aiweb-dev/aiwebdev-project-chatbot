@@ -19,10 +19,16 @@ LANGFUSE_SECRET_KEY=sk-lf-your-secret-key
 
 # --- Optional ---------------------------------------------------------------
 
-# `pnpm dev` already passes these two with --var. Set them here too if you run
+# Encrypts stored issue-tracker OAuth tokens (only used with ISSUE_TRACKER_AUTH=oauth,
+# the default when deployed). Generate your own: openssl rand -base64 32
+TOKEN_ENCRYPTION_KEY=
+
+# `pnpm dev` already passes these three with --var. Set them here too if you run
 # `wrangler dev` directly (e.g. in CI).
 ENVIRONMENT=development
 ISSUE_TRACKER_URL=http://localhost:8787/mcp
+APP_URL=http://localhost:5173
+
 # Your AI Gateway for local development, for when your Clerk user has no gateway
 # saved in its metadata (for example, you use your own Clerk app). Metadata that
 # exists wins, and these are ignored unless ENVIRONMENT=development.
@@ -31,6 +37,9 @@ ISSUE_TRACKER_URL=http://localhost:8787/mcp
 # AI_GATEWAY_TOKEN=            # a token with the AI Gateway Run permission
 # AI_MODEL=openai/gpt-6-luna   # optional default model
 
+# Issue-tracker auth: dev-token (default locally) or oauth (per-user login,
+# the default when deployed; needs TOKEN_ENCRYPTION_KEY)
+# ISSUE_TRACKER_AUTH=oauth
 
 # Issue-tracker persona for local dev tokens (the tracker runs on :8787):
 # user-alice (admin), user-bob (member, default), user-carol (viewer)

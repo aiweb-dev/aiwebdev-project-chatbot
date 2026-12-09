@@ -5,7 +5,8 @@
   "scripts": {
     "dev": "concurrently --names backend,frontend --prefix-colors blue,green \"pnpm --filter backend dev\" \"pnpm --filter frontend dev\"",
     "build": "pnpm --filter frontend build && pnpm --filter backend build",
-    "typecheck": "pnpm -r typecheck"
+    "typecheck": "pnpm -r typecheck",
+    "deploy": "pnpm run build && pnpm --filter backend run deploy"
   },
   "devDependencies": {
     "@fission-ai/openspec": "^2.3.0",

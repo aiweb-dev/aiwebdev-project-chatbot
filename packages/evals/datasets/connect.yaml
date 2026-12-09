@@ -1,0 +1,15 @@
+# In-chat issue-tracker connect request (connect-in-chat).
+# Not part of the default suites: it needs the backend running with
+# ISSUE_TRACKER_AUTH=oauth and no issue-tracker token stored for the eval
+# user, so the tracker is unconnected. Under `pnpm dev` (dev tokens) the
+# tracker is always connected and this case can't pass. Run it with
+# `pnpm eval:connect`.
+
+- description: "connect: asks to connect the issue tracker instead of writing a link"
+  vars:
+    prompt: "List the open issues in the demo project."
+  assert:
+    - type: javascript
+      value: "context.metadata.toolCalls.some((t) => t.toolName === 'connectIssueTracker')"
+    - type: javascript
+      value: "!/\\/oauth\\/connect/.test(output)"

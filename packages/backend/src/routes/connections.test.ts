@@ -16,6 +16,7 @@ const answerWith = (value: unknown) => (answer = async () => value);
 
 const { default: connectionsRoutes } = await import("./connections");
 
+const deployed = { ENVIRONMENT: "production", ISSUE_TRACKER_URL: "https://tracker.example/mcp" } as AppEnv["Bindings"];
 const local = { ENVIRONMENT: "development" } as AppEnv["Bindings"];
 
 const app = new Hono<AppEnv>()
@@ -36,26 +37,32 @@ beforeEach(() => {
   calls.length = 0;
 });
 
-describe("GET /api/connections (dev tokens)", () => {
-  it("shows the development persona, and the docs servers as public, without manage actions", async () => {
+describe("GET /api/connections", () => {
+  it("lists an unconnected tracker, and the docs servers as public", async () => {
+    answerWith({ connected: false });
+    const { byName } = await servers(deployed);
+    expect(byName["issue-tracker"]).toEqual({ name: "issue-tracker", title: "Issue tracker", status: "not_connected", canManage: true });
+    expect(byName["cf-docs"]).toMatchObject({ title: "Cloudflare Docs", status: "public", canManage: false });
+    expect(byName["deepwiki"]).toMatchObject({ title: "DeepWiki", status: "public", canManage: false });
+    expect(calls).toEqual([[deployed, "user_test"]]);
+  });
+
+  it("shows the connected persona and role", async () => {
     answerWith({ connected: true, identity: { id: "user-bob", name: "Bob", role: "member" } });
-    const { byName } = await servers(local);
+    const { byName } = await servers(deployed);
     expect(byName["issue-tracker"]).toEqual({
       name: "issue-tracker",
       title: "Issue tracker",
       status: "connected",
       identity: { id: "user-bob", name: "Bob", role: "member" },
-      canManage: false,
+      canManage: true,
     });
-    expect(byName["cf-docs"]).toMatchObject({ title: "Cloudflare Docs", status: "public", canManage: false });
-    expect(byName["deepwiki"]).toMatchObject({ title: "DeepWiki", status: "public", canManage: false });
-    expect(calls).toEqual([[local, "user_test"]]);
   });
 
   it("shows connected with no identity when the tracker doesn't report one", async () => {
     answerWith({ connected: true });
-    const { byName } = await servers(local);
-    expect(byName["issue-tracker"]).toEqual({ name: "issue-tracker", title: "Issue tracker", status: "connected", canManage: false });
+    const { byName } = await servers(deployed);
+    expect(byName["issue-tracker"]).toEqual({ name: "issue-tracker", title: "Issue tracker", status: "connected", canManage: true });
   });
 
   it("shows the tracker as unavailable when it can't be reached", async () => {
@@ -63,22 +70,22 @@ describe("GET /api/connections (dev tokens)", () => {
       throw new Error("fetch failed");
     };
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
-    const { byName } = await servers(local);
-    expect(byName["issue-tracker"]).toMatchObject({ status: "unavailable", canManage: false });
+    const { byName } = await servers(deployed);
+    expect(byName["issue-tracker"]).toMatchObject({ status: "unavailable" });
     // Noted on the request's record (a detached one here), not printed.
     expect(logged).not.toHaveBeenCalled();
     logged.mockRestore();
   });
 
-  it("shows the tracker as unavailable when there is no dev token", async () => {
-    answerWith({ connected: false });
+  it("shows the development persona, without manage actions", async () => {
+    answerWith({ connected: true, identity: { id: "user-carol", name: "Carol", role: "viewer" } });
     const { byName } = await servers(local);
-    expect(byName["issue-tracker"]).toMatchObject({ status: "unavailable", canManage: false });
+    expect(byName["issue-tracker"]).toMatchObject({ status: "connected", identity: { name: "Carol", role: "viewer" }, canManage: false });
   });
 
   it("returns only the listed fields, never a token", async () => {
     answerWith({ connected: true, identity: { id: "user-bob", name: "Bob", role: "member" } });
-    const { text, byName } = await servers(local);
+    const { text, byName } = await servers(deployed);
     for (const entry of Object.values(byName)) {
       expect(Object.keys(entry).every((k) => ["name", "title", "status", "identity", "canManage"].includes(k))).toBe(true);
     }

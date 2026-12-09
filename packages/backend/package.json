@@ -2,8 +2,9 @@
   "name": "backend",
   "private": true,
   "scripts": {
-    "dev": "mkdir -p ../frontend/dist && wrangler dev --var ENVIRONMENT:development --var ISSUE_TRACKER_URL:http://localhost:8787/mcp",
+    "dev": "mkdir -p ../frontend/dist && wrangler dev --var ENVIRONMENT:development --var ISSUE_TRACKER_URL:http://localhost:8787/mcp --var APP_URL:http://localhost:5173",
     "build": "wrangler deploy --dry-run --outdir dist",
+    "deploy": "wrangler deploy",
     "test": "vitest run",
     "typecheck": "tsc --noEmit"
   },
@@ -24,6 +25,7 @@
     "ai": "^7.1.1",
     "evlog": "~2.40.1",
     "hono": "^4.13.26",
+    "jose": "^6.2.12",
     "ollama-ai-provider-v2": "^4.1.0",
     "zod": "^4.6.5"
   },

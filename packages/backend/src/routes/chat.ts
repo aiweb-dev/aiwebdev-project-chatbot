@@ -1,5 +1,6 @@
 import { Hono } from "hono";
 import {
+  consumeStream,
   convertToModelMessages,
   createUIMessageStream,
   createUIMessageStreamResponse,
@@ -15,15 +16,25 @@ import { mapGatewayError } from "../ai/gateway";
 import { evictAISettings } from "../ai/settings";
 import { isEffort } from "../ai/types";
 import { customModel, loadUserModels } from "../providers";
-import { tools, createExecuteCodeTool, createFileBugReportTool, issueTrackerLoaded } from "../tools";
+import {
+  tools,
+  createExecuteCodeTool,
+  createFileBugReportTool,
+  createConnectIssueTrackerTool,
+  CONNECT_ISSUE_TRACKER,
+  issueTrackerLoaded,
+} from "../tools";
 import { loadMcpTools } from "../mcp";
+import { issueTrackerAuth } from "../mcp/config";
+import { isConnected } from "../oauth/tokens";
 import type { McpElicitation, McpServerOutcome } from "../mcp/types";
 import { loadSkill } from "../skills";
 import { buildSystemPrompt, SYSTEM_PROMPT_VERSION } from "../prompts/system";
 import { flushTelemetry } from "../telemetry";
 import { errorMessage, requestLog } from "../logging";
 import { createGuardrails } from "../guardrails";
-import { generateFollowups, isFirstExchange } from "../structured/followups";
+import { generateFollowups, wantsTitle } from "../structured/followups";
+import { claimChat, fallbackTitle, saveChat } from "../chats/store";
 
 const chat = new Hono<AppEnv>();
 
@@ -70,8 +81,22 @@ chat.post("/chat", async (c) => {
     );
   }
 
+  // Requests with a chat id are saved to it (design §8); ones without (evals,
+  // smoke tests) aren't. Ownership is checked before any
+  // tool or model is touched.
+  const owner = userId;
+  const saveTo = chatId;
+  let chatTitled: boolean | undefined;
+  // This request's number for the chat: only the newest request's save counts.
+  let saveSeq = 0;
+  if (saveTo) {
+    const claim = await claimChat(c.env.DB, saveTo, owner);
+    if (!claim.owned) return c.json({ error: "Chat not found" }, 404);
+    chatTitled = claim.titled;
+    saveSeq = claim.seq;
+  }
   // Fires when the client stops the reply or goes away (`enable_request_signal`).
-  // Generation stops with it.
+  // Generation stops with it, and the reply is saved as far as it got.
   const abortSignal = c.req.raw.signal;
 
   // Bound once the UI stream exists; MCP tools only ask for confirmation
@@ -87,6 +112,7 @@ chat.post("/chat", async (c) => {
         userId,
         // Not the request host: wrangler dev rewrites it to the route's domain.
         local: c.env.ENVIRONMENT === "development",
+        log,
       }, {
         onElicitation: (elicitation) => showElicitation(elicitation),
       }));
@@ -104,13 +130,40 @@ chat.post("/chat", async (c) => {
     });
   }
 
+  // With per-user OAuth, a user who hasn't connected the issue tracker (or
+  // whose refresh token just stopped working) can be asked to connect in the
+  // chat (design D1).
+  const oauthTracker = supportsTools && issueTrackerAuth(c.env) === "oauth";
+  const needsTrackerConnect = oauthTracker && !(await isConnected(c.env.DB, owner));
+  // Connected, but the tracker's tools didn't load on this request (it's down
+  // or misconfigured): the prompt says so instead of offering a bug report.
+  const issueTrackerDown = supportsTools && !needsTrackerConnect && !issueTrackerLoaded(mcpTools);
+
+  const allTools: ToolSet = {
+    ...tools,
+    ...mcpTools,
+    loadSkill,
+    executeCode: createExecuteCodeTool(c.env),
+    // Its workflow files with the user's issue-tracker credential.
+    ...(!needsTrackerConnect &&
+      issueTrackerLoaded(mcpTools) && { fileBugReport: createFileBugReportTool(c.env, { userId, chatId, model: modelId, effort }) }),
+    // Registered whenever OAuth is on, so an approved call can still run once
+    // the user has connected; offered to the model only while they haven't.
+    ...(oauthTracker && { [CONNECT_ISSUE_TRACKER]: createConnectIssueTrackerTool(c.env, owner) }),
+  };
+  const activeTools = needsTrackerConnect
+    ? undefined
+    : Object.keys(allTools).filter((name) => name !== CONNECT_ISSUE_TRACKER);
+
   // MCP sessions and the trace are closed once, whether the answer ends or is aborted.
   let cleanedUp: Promise<unknown> | undefined;
   const cleanup = () => (cleanedUp ??= Promise.all([closeMcp(), flushTelemetry()]));
 
-  // Stopped while the tools were loading: nothing reached the model.
+  // Stopped while the tools were loading: nothing reached the model, so the
+  // conversation is saved as the user left it.
   if (abortSignal.aborted) {
     c.executionCtx.waitUntil(cleanup());
+    if (saveTo) await saveChat(c.env.DB, saveTo, { messages, title: fallbackTitle(messages), seq: saveSeq });
     return new Response(null, { status: 499 });
   }
 
@@ -144,21 +197,16 @@ chat.post("/chat", async (c) => {
 
   const result = streamText({
     model: guarded(),
-    system: buildSystemPrompt(),
+    system: buildSystemPrompt({
+      issueTrackerNotConnected: needsTrackerConnect,
+      issueTrackerUnreachable: issueTrackerDown,
+    }),
     messages: modelMessages,
     providerOptions: config.options(effort),
     abortSignal,
     ...(supportsTools && {
-      tools: {
-        ...tools,
-        ...mcpTools,
-        loadSkill,
-        executeCode: createExecuteCodeTool(c.env),
-        // Only when the tracker's tools loaded: without them the run fails at dedupe.
-        ...(issueTrackerLoaded(mcpTools) && {
-          fileBugReport: createFileBugReportTool(c.env, { userId, chatId, model: modelId, effort }),
-        }),
-      },
+      tools: allTools,
+      ...(activeTools && { activeTools }),
       stopWhen: isStepCount(5),
     }),
     runtimeContext,
@@ -178,12 +226,56 @@ chat.post("/chat", async (c) => {
     return mapped.message;
   };
 
+  const saveReply = async ({
+    messages: endMessages,
+    responseMessage,
+    isAborted,
+  }: {
+    messages: UIMessage[];
+    responseMessage: UIMessage;
+    isAborted: boolean;
+  }) => {
+    if (!saveTo) return;
+    // Stopped before the model showed anything: the reply is just a shell
+    // (step and data parts), so the conversation ends at the user's message.
+    // Stopped mid tool call: the call never got a result, and a call without
+    // one makes the provider refuse the next turn, so it's closed as stopped.
+    const conversation = !isAborted
+      ? endMessages
+      : hasVisibleOutput(responseMessage)
+        ? endMessages.map((m) => (m.id === responseMessage.id ? closeUnfinishedToolCalls(m) : m))
+        : endMessages.filter((m) => m.id !== responseMessage.id);
+    const followups = responseMessage.parts.find((p) => p.type === "data-followups") as
+      | { data: { title?: string } }
+      | undefined;
+    try {
+      const written = await saveChat(c.env.DB, saveTo, {
+        messages: conversation,
+        title: followups?.data.title ?? fallbackTitle(conversation),
+        seq: saveSeq,
+      });
+      // false: a newer request for the chat saved first, so this one wrote nothing.
+      log.set({ chat: { saved: written ? true : "superseded", ...(isAborted && { aborted: true }) } });
+    } catch (error) {
+      log.error(error instanceof Error ? error : new Error(errorMessage(error)), {
+        chat: { saved: false, saveError: errorMessage(error) },
+      });
+    }
+  };
+
   const stream = createUIMessageStream({
+    // With the original messages, onEnd gets the whole conversation, follow-ups
+    // included, under the message id the client keeps.
+    originalMessages: messages,
     onError: onModelError,
-    // The follow-up call ends after the answer's flush, so export again once
-    // the message is done.
-    onEnd: () => {
-      c.executionCtx.waitUntil(flushTelemetry());
+    onEnd: async (end) => {
+      try {
+        await saveReply(end);
+      } finally {
+        // The follow-up call ends after the answer's flush, so export again
+        // once the message is done (after the save, so a slow export can't delay it).
+        c.executionCtx.waitUntil(flushTelemetry());
+      }
     },
     execute: async ({ writer }) => {
       showElicitation = (elicitation) =>
@@ -223,7 +315,7 @@ chat.post("/chat", async (c) => {
         writer.write({ type: "finish" });
         return;
       }
-      const withTitle = isFirstExchange(messages);
+      const withTitle = wantsTitle(messages, chatTitled);
       const followups = await generateFollowups({
         model: guarded(),
         messages: [...modelMessages, ...answer],
@@ -239,10 +331,42 @@ chat.post("/chat", async (c) => {
     },
   });
 
-  return createUIMessageStreamResponse({ stream });
+  return createUIMessageStreamResponse({
+    stream,
+    // Keep consuming the stream after the client goes away, so onEnd still
+    // runs and saves the reply. The request signal has already aborted
+    // generation by then, so what's saved is the reply as far as it got.
+    consumeSseStream: ({ stream }) => c.executionCtx.waitUntil(consumeStream({ stream })),
+  });
 });
 
 /** The last message is an assistant message with a tool call the user has answered (approved or declined), still to run. */
+/** Whether a reply holds anything the user saw: text, reasoning or a tool call. */
+function hasVisibleOutput(message: UIMessage): boolean {
+  return message.parts.some(
+    (part) =>
+      (part.type === "text" && part.text.length > 0) ||
+      part.type === "reasoning" ||
+      part.type.startsWith("tool-") ||
+      part.type === "dynamic-tool"
+  );
+}
+
+export const STOPPED_TOOL_ERROR = "Stopped by the user.";
+
+/** Ends tool calls that were still waiting for input or output as stopped (frontend `lib/stop.ts` does the same). */
+export function closeUnfinishedToolCalls<M extends UIMessage>(message: M): M {
+  return {
+    ...message,
+    parts: message.parts.map((part) => {
+      if (!(part.type.startsWith("tool-") || part.type === "dynamic-tool")) return part;
+      const tool = part as { state: string; input?: unknown };
+      if (tool.state !== "input-streaming" && tool.state !== "input-available") return part;
+      return { ...part, state: "output-error", input: tool.input ?? {}, errorText: STOPPED_TOOL_ERROR };
+    }),
+  };
+}
+
 function awaitsToolRun(messages: UIMessage[]): boolean {
   const last = messages.at(-1);
   return (
