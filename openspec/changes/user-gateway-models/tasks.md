@@ -85,5 +85,6 @@ Decided with the user: rebuild lessons 07 to 20 in place (none are locked), sign
 - [x] 10.2 Strip lesson 20 to get the lesson-19 tree (`new/T19`); verified: typecheck, build and 161 backend tests pass
 - [x] 10.3 Strip 19 down to 07 (`new/T18` … `new/T07`); each tree passes frozen install, typecheck, build and backend tests. Lesson 07 has no Ollama and no reasoning trace (they stay in 08); effort options are in 07
 - [x] 10.4 Replay the trees as new commits on `lesson-05` (refs `refs/replay/lesson-07` … `lesson-20`, same authors, dates and messages), run the tag checks on every one, and check `git diff --stat lesson-20 main -- . ':!openspec' ':!AGENTS.md' ':!.github/workflows/lesson-tags.yml'` prints nothing
-- [ ] 10.5 Force-push `course` and the tags (asks the user first), then run the Lesson tags workflow
+- [x] 10.5a Force-pushed `course` and `lesson-07` to `lesson-20` by name (user confirmed 2026-12-09). Lessons 19 and 20 were re-titled: "saved chats, per-user OAuth" (no Access identity) and "gateway caching" (no token cap)
+- [ ] 10.5b Push `main`, then run the Lesson tags workflow manually (it lives on `main` only, so the tag pushes did not trigger it)
 
