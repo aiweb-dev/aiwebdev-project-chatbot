@@ -6,11 +6,34 @@ import { Button } from "@/components/ui/button";
 import { ChatHistory } from "@/components/chat-history";
 import { ConnectionsMenu } from "@/components/connections-menu";
 import { signInUrl } from "@/lib/auth";
-import { ChatSessionProvider, newChatId, useChatSession } from "@/lib/chat-session";
+import { ChatSessionProvider, newChatId, useChatSession, type ConversationUsage } from "@/lib/chat-session";
 
 export const Route = createRootRoute({
   component: RootLayout,
 });
+
+const tokenFormat = new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 1 });
+
+/** "$0.0012", or "unknown" for models without a price (never shown as free). */
+function costLabel(usage: ConversationUsage): string {
+  const known = `$${usage.cost.toFixed(usage.cost < 0.01 ? 4 : 2)}`;
+  if (!usage.costUnknown) return known;
+  return usage.cost > 0 ? `${known} + unknown` : "cost unknown";
+}
+
+function CostMeter() {
+  const { usage } = useChatSession();
+  if (!usage) return null;
+  return (
+    <span
+      className="shrink-0 rounded-md border px-2 py-0.5 font-mono text-xs text-muted-foreground"
+      aria-label="Conversation usage"
+      title={`${usage.tokens.toLocaleString()} tokens (${usage.cachedTokens.toLocaleString()} cached input), estimated cost ${costLabel(usage)}`}
+    >
+      {tokenFormat.format(usage.tokens)} tokens · {costLabel(usage)}
+    </span>
+  );
+}
 
 function Header() {
   const { title } = useChatSession();
@@ -24,6 +47,7 @@ function Header() {
         </span>
       )}
       <div className="ml-auto flex shrink-0 items-center gap-2">
+        <CostMeter />
         <Button
           variant="ghost"
           size="sm"

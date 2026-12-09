@@ -1,5 +1,6 @@
 import { generateText, Output, type LanguageModel, type ModelMessage } from "ai";
 import { z } from "zod";
+import type { ModelCall } from "../usage";
 
 /**
  * Follow-up suggestions (every answer) and a conversation title (first answer only),
@@ -57,7 +58,9 @@ export async function generateFollowups({
   model,
   messages,
   withTitle,
+  headers,
   abortSignal,
+  onCall,
   runtimeContext,
   telemetry,
   onError,
@@ -66,8 +69,11 @@ export async function generateFollowups({
   /** The conversation so far, including the answer that just finished. */
   messages: ModelMessage[];
   withTitle: boolean;
+  headers?: Record<string, string>;
   /** The chat request's signal: a client that stops or leaves cancels this call too. */
   abortSignal?: AbortSignal;
+  /** Reports the call's usage, even when its output is then dropped. */
+  onCall?: (call: ModelCall) => void;
   /** The turn's telemetry context, so this call's spans join the answer's session. */
   runtimeContext?: GenerateTextArgs["runtimeContext"];
   telemetry?: GenerateTextArgs["telemetry"];
@@ -84,9 +90,11 @@ export async function generateFollowups({
       }`,
       messages: endWithUserTurn(messages),
       output: Output.object({ schema: followupsSchema(withTitle), name: "followups" }),
+      headers,
       abortSignal,
       ...(runtimeContext && { runtimeContext }),
       ...(telemetry && { telemetry }),
+      onStepEnd: (step) => onCall?.({ usage: step.usage, headers: step.response.headers }),
     });
     return parseFollowups(output, withTitle);
   } catch (error) {

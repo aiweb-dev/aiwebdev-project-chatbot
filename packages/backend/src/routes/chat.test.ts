@@ -423,7 +423,7 @@ describe("the request's record", () => {
     return found[0];
   };
 
-  it("carries the chat and the MCP outcomes", async () => {
+  it("carries the chat, MCP outcomes and a usage equal to the saved message's (null cost when unpriced)", async () => {
     userMeta.private = { aiGateway: gateway };
     mcpLoad.outcomes = [
       { name: "cf-docs", status: "loaded", tools: 2 },
@@ -437,6 +437,11 @@ describe("the request's record", () => {
     expect(rec.mcp.loaded).toEqual(["cf-docs"]);
     expect(rec.mcp.skipped).toEqual([expect.objectContaining({ name: "deepwiki", reason: "timeout" })]);
     expect(rec.user).toBeUndefined(); // set by requireUser, not registered in this app
+
+    const savedReply = saveCalls[0].messages.at(-1) as unknown as { metadata: { usage: Record<string, unknown> } };
+    expect(rec.usage).toMatchObject(savedReply.metadata.usage);
+    expect(rec.usage.cost).toBeNull();
+    expect(rec.usage.inputTokens).toBeGreaterThan(0);
   });
 
   it("never holds the question or the answer", async () => {

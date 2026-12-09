@@ -35,8 +35,15 @@ import { errorMessage, requestLog } from "../logging";
 import { createGuardrails } from "../guardrails";
 import { generateFollowups, wantsTitle } from "../structured/followups";
 import { claimChat, fallbackTitle, saveChat } from "../chats/store";
+import { addUsage, messageUsage, type MessageUsage, type ModelCall } from "../usage";
 
 const chat = new Hono<AppEnv>();
+
+/** Assistant message metadata (the frontend's cost meter reads it). */
+export type ChatMetadata = { usage: MessageUsage };
+
+/** Seconds AI Gateway may serve a repeated request from its cache (design §10). */
+const GATEWAY_CACHE_TTL = "3600";
 
 chat.post("/chat", async (c) => {
   const {
@@ -45,7 +52,7 @@ chat.post("/chat", async (c) => {
     effort: requestedEffort,
     id: rawChatId,
   } = (await c.req.json()) as {
-    messages: UIMessage[];
+    messages: UIMessage<ChatMetadata>[];
     model?: string;
     effort?: unknown;
     id?: unknown;
@@ -180,6 +187,9 @@ chat.post("/chat", async (c) => {
       : baseModel;
   };
   const modelMessages = await convertToModelMessages(messages);
+  // Repeats of an identical request (same conversation, prompt and tools) are
+  // answered from the gateway's cache.
+  const headers = config.source === "gateway" ? { "cf-aig-cache-ttl": GATEWAY_CACHE_TTL } : undefined;
 
   // One telemetry context for every model call behind this message, so the
   // follow-up call lands in the same Langfuse session as the answer.
@@ -203,6 +213,7 @@ chat.post("/chat", async (c) => {
     }),
     messages: modelMessages,
     providerOptions: config.options(effort),
+    headers,
     abortSignal,
     ...(supportsTools && {
       tools: allTools,
@@ -219,6 +230,9 @@ chat.post("/chat", async (c) => {
     },
   });
 
+  // Usage of this request, added to the message's metadata.
+  let requestUsage: MessageUsage | undefined;
+
   // Gateway failures become one safe message; the token never leaves the server.
   const onModelError = (error: unknown) => {
     const mapped = mapGatewayError(error, { token: settings.gateway?.token, settingsUrl: c.env.AI_SETTINGS_URL });
@@ -231,8 +245,8 @@ chat.post("/chat", async (c) => {
     responseMessage,
     isAborted,
   }: {
-    messages: UIMessage[];
-    responseMessage: UIMessage;
+    messages: UIMessage<ChatMetadata>[];
+    responseMessage: UIMessage<ChatMetadata>;
     isAborted: boolean;
   }) => {
     if (!saveTo) return;
@@ -263,9 +277,9 @@ chat.post("/chat", async (c) => {
     }
   };
 
-  const stream = createUIMessageStream({
+  const stream = createUIMessageStream<UIMessage<ChatMetadata>>({
     // With the original messages, onEnd gets the whole conversation, follow-ups
-    // included, under the message id the client keeps.
+    // and metadata included, under the message id the client keeps.
     originalMessages: messages,
     onError: onModelError,
     onEnd: async (end) => {
@@ -296,22 +310,44 @@ chat.post("/chat", async (c) => {
       // exchange) to the same assistant message, then finish it.
       // Includes the result of a call approved before this request, which runs
       // ahead of the first step (`response.messages` covers the last step only).
-      // Stopped mid-answer: this rejects, and there's nothing to add (a
-      // partial reply gets no follow-ups, design D4).
+      // Stopped mid-answer: these reject, and there's nothing to add. The
+      // partial reply has no usage (the cut-off step never reports it; the
+      // gateway logs still do) and gets no follow-ups (design D4).
       let answer: Awaited<typeof result.responseMessages>;
+      let calls: ModelCall[];
       try {
         answer = await result.responseMessages;
+        calls = (await result.steps).map((step) => ({ usage: step.usage, headers: step.response.headers }));
       } catch (error) {
         if (abortSignal.aborted) return;
         throw error;
       }
       if (abortSignal.aborted) return;
+      // Usage covers every model call behind the message, so it matches the
+      // gateway's logs. A continuation after a confirmation adds to the
+      // paused half's usage rather than replacing it.
+      const sendUsage = () => {
+        requestUsage = messageUsage(calls, config.price);
+        const previous = messages.at(-1)?.role === "assistant" ? messages.at(-1)?.metadata?.usage : undefined;
+        const usage = previous ? addUsage(previous, requestUsage) : requestUsage;
+        // The record carries exactly what the saved message does, plus how many
+        // calls were behind this request and how many the gateway served from cache.
+        log.set({
+          usage: {
+            ...usage,
+            calls: calls.length,
+            gatewayCacheHits: calls.filter((call) => call.headers?.["cf-aig-cache-status"] === "HIT").length,
+          },
+        });
+        writer.write({ type: "message-metadata", messageMetadata: { usage } });
+      };
       // Paused for a confirmation: the answer isn't finished, so no follow-ups
       // (a chip sent now would orphan the pending tool call).
       const awaitingApproval = answer.some(
         (m) => typeof m.content !== "string" && m.content.some((p) => p.type === "tool-approval-request")
       );
       if (awaitingApproval) {
+        sendUsage();
         writer.write({ type: "finish" });
         return;
       }
@@ -320,13 +356,16 @@ chat.post("/chat", async (c) => {
         model: guarded(),
         messages: [...modelMessages, ...answer],
         withTitle,
+        headers,
         abortSignal,
         runtimeContext,
         telemetry,
+        onCall: (call) => calls.push(call),
         onError: (error) => log.warn("Follow-up generation failed", { followups: { error: errorMessage(error) } }),
       });
       if (abortSignal.aborted) return;
       if (followups) writer.write({ type: "data-followups", data: followups });
+      sendUsage();
       writer.write({ type: "finish" });
     },
   });

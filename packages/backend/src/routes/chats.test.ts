@@ -44,7 +44,7 @@ function app(caller: string, environment: "development" | "production", vars: Re
   });
   hono.route("/api", chatRoutes);
   hono.route("/api", chatsRoutes);
-  const env = { ENVIRONMENT: environment, DB: {} };
+  const env = { ENVIRONMENT: environment, DB: {}, ...vars };
   return {
     get: (path: string) => hono.request(path, {}, env),
     send: (id: string) =>

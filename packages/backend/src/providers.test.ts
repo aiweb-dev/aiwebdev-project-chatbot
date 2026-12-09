@@ -33,8 +33,9 @@ describe("catalog", () => {
     expect(await listModels(env, settings({ gateway: null }))).toEqual([]);
   });
 
-  it("offers a model with no effort control", async () => {
+  it("offers a model without a price, with unknown cost", async () => {
     const gemma = await find("@cf/google/gemma-4-26b-a4b-it");
+    expect(gemma.price).toBeUndefined();
     expect(gemma.efforts).toEqual([]);
   });
 });
@@ -83,9 +84,9 @@ describe("effort → provider options", () => {
 });
 
 describe("the user's saved model", () => {
-  it("is offered when uncatalogued: tools on, no efforts, gateway telemetry", async () => {
+  it("is offered when uncatalogued: tools on, no efforts, unknown price, gateway telemetry", async () => {
     const model = await find("groq/llama-4-scout", settings({ model: "groq/llama-4-scout" }));
-    expect(model).toMatchObject({ supportsTools: true, efforts: [], telemetryId: "gateway-chat" });
+    expect(model).toMatchObject({ supportsTools: true, efforts: [], price: undefined, telemetryId: "gateway-chat" });
     expect(model.options("high")).toBeUndefined();
   });
 

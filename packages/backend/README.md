@@ -186,14 +186,20 @@ Ollama models are reachable from the deployed chatbot only through a tunnel; see
 
 Models come from the signed-in user's own setup (`providers.ts`, `ai/`):
 
-- **Gateway models** use the gateway saved in the user's Clerk account. Ids follow the gateway's naming: `openai/gpt-6-luna`, `anthropic/claude-sonnet-5-5`, `@cf/google/gemma-4-26b-a4b-it`. Known vendors are called through their native gateway endpoints (so reasoning effort and thinking apply); other `provider/model` ids use the provider-neutral route. The catalog (`catalog` in `providers.ts`) lists display name, tool support, effort levels; to add a hosted model, add an entry. The user's saved model is always offered, even uncatalogued.
+- **Gateway models** use the gateway saved in the user's Clerk account. Ids follow the gateway's naming: `openai/gpt-6-luna`, `anthropic/claude-sonnet-5-5`, `@cf/google/gemma-4-26b-a4b-it`. Known vendors are called through their native gateway endpoints (so reasoning effort and thinking apply); other `provider/model` ids use the provider-neutral route. The catalog (`catalog` in `providers.ts`) lists display name, tool support, effort levels and an optional price; to add a hosted model, add an entry. The user's saved model is always offered, even uncatalogued.
 - **Ollama models** (`ollama/<name>`) are discovered from the user's Ollama host (`ai/ollama.ts`; locally it falls back to `OLLAMA_BASE_URL`). Thinking models offer `off` and `high`.
 - **Default model** when a request names none: the user's Ollama model if Ollama is their active backend and available, else their saved gateway model, else `@cf/google/gemma-4-26b-a4b-it`.
 - **Effort** (`off`, `low`, `medium`, `high`) maps to each provider's own setting: OpenAI `reasoningEffort`, Anthropic adaptive thinking plus `effort`, Ollama `think`.
 
-## Saved Chats
+## Saved Chats and Usage
 
-Conversations are saved in D1 (`chats`, `messages`; `migrations/0002_chats.sql`), keyed by the `useChat` id and owned by the Clerk user. The chat route saves when its stream ends, follow-ups included. The frontend gives each chat a URL (`/c/<id>`) and lists titled chats in a sidebar.
+Conversations are saved in D1 (`chats`, `messages`; `migrations/0002_chats.sql`), keyed by the `useChat` id and owned by the Clerk user. The chat route saves when its stream ends, follow-ups and usage included. The frontend gives each chat a URL (`/c/<id>`) and lists titled chats in a sidebar.
+
+Every answer carries its usage as message metadata: input, cached input, output and reasoning tokens, plus an estimated cost. This covers every model call behind the answer (agent steps plus the follow-ups call), so it lines up with the chat's calls in the AI Gateway logs. The gateway also logs calls that aren't part of a message: guardrail moderation, and the bug-report workflow's draft call. The header shows the conversation's running total.
+
+- **Prices:** come from `price` on each model in `providers.ts` (USD per 1M tokens). A model without one has an unknown cost.
+- **No token cap:** calls are billed to the user's own gateway, so the app sets no per-conversation budget (spend limits live on the gateway).
+- **Caching:** Gateway-routed calls are sent with `cf-aig-cache-ttl: 3600`, so an identical request (same conversation, prompt and tools) is served from AI Gateway's cache. A hit replays the original usage, so `usage.ts` reads the `cf-aig-cache-status: HIT` header: that call counts as all cached input and costs $0. OpenAI's own prompt caching (long shared prefixes) shows up as cached input at the cached rate.
 
 ## MCP — Remote Tool Federation
 

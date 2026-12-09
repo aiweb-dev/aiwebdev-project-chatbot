@@ -7,6 +7,7 @@ import { discoverOllama, ollamaHostFor, type OllamaModel } from "./ai/ollama";
 import type { AISettings } from "./ai/settings";
 import type { Effort } from "./ai/types";
 import type { AppEnv } from "./types";
+import type { Price } from "./usage";
 
 type ProviderOptions = Parameters<typeof streamText>[0]["providerOptions"];
 
@@ -22,6 +23,8 @@ export type ResolvedModel = {
   efforts: Effort[];
   defaultEffort?: Effort;
   sendReasoning: boolean;
+  /** USD per 1M tokens; omitted means the cost is unknown, never free. */
+  price?: Price;
   telemetryId: string;
   details?: { parameterSize?: string; quantization?: string };
   /** Provider options for an effort level (undefined: the model has no effort control). */
@@ -37,6 +40,7 @@ type CatalogEntry = {
   defaultEffort?: Effort;
   options?(effort: Effort): ProviderOptions;
   sendReasoning?: boolean;
+  price?: Price;
 };
 
 /** The default model for a user with nothing saved. */
@@ -62,13 +66,16 @@ export const catalog: Record<string, CatalogEntry> = {
     name: "GPT-6 Luna",
     provider: "openai",
     supportsTools: true,
-    // Reasoning is streamed as OpenAI's reasoning summary.
+    // Reasoning is streamed as OpenAI's reasoning summary; reasoning tokens are billed as output.
     efforts: ["low", "medium", "high"],
     defaultEffort: "medium",
     options: (effort) => ({
       openai: { reasoningEffort: effort === "off" ? "none" : effort, reasoningSummary: "auto" },
     }),
     sendReasoning: true,
+    // https://developers.openai.com/api/docs/models/gpt-6-luna (standard tier,
+    // prompts up to 272K tokens; longer ones cost more and aren't modeled)
+    price: { input: 0.1, cachedInput: 0.01, cacheWrite: 0.125, output: 0.5 },
   },
   "@cf/google/gemma-4-26b-a4b-it": {
     name: "Gemma 4 26B",
@@ -124,11 +131,12 @@ function gatewayResolved(settings: AISettings, id: string, entry?: CatalogEntry)
     name: entry?.name ?? id,
     provider,
     source: "gateway",
-    // An uncatalogued saved model gets tools and no effort control.
+    // An uncatalogued saved model gets tools, no effort control and an unknown price.
     supportsTools: entry?.supportsTools ?? true,
     efforts: entry?.efforts ?? [],
     defaultEffort: entry?.defaultEffort,
     sendReasoning: entry?.sendReasoning ?? false,
+    price: entry?.price,
     telemetryId: TELEMETRY_IDS[provider],
     options: (effort) => (effort && entry?.options ? entry.options(effort) : undefined),
     create: () => gatewayModel(settings.gateway!, id),
@@ -168,7 +176,7 @@ export async function listModels(env: AppEnv["Bindings"], settings: AISettings, 
 /**
  * A model the user typed in that isn't listed: any well-formed id goes through
  * their own gateway (which decides whether it exists), with tools on, no effort
- * control, like an uncatalogued saved model.
+ * control and an unknown price, like an uncatalogued saved model.
  */
 export function customModel(settings: AISettings, id: string): ResolvedModel | null {
   return settings.gateway && modelName.safeParse(id).success ? gatewayResolved(settings, id) : null;
