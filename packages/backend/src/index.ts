@@ -6,6 +6,7 @@ import workflowRoutes from "./routes/workflows";
 import chatsRoutes from "./routes/chats";
 import modelsRoutes from "./routes/models";
 import oauthRoutes from "./routes/oauth";
+import connectionsRoutes from "./routes/connections";
 
 const app = new Hono<AppEnv>();
 
@@ -15,6 +16,7 @@ app.route("/api", chatRoutes);
 app.route("/api", workflowRoutes);
 app.route("/api", chatsRoutes);
 app.route("/api", modelsRoutes);
+app.route("/api", connectionsRoutes);
 // Outside /api so the client metadata URL can have its own Access bypass.
 app.route("/oauth", oauthRoutes);
 

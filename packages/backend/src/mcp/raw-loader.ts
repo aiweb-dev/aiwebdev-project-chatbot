@@ -525,6 +525,14 @@ export const rawLoader: McpToolLoader = async (server, hooks = {}) => {
   return { tools, close: () => client.close() };
 };
 
+/** The server doesn't offer the named tool (e.g. an older tracker without `whoami`). */
+export class McpToolNotFoundError extends Error {
+  constructor(server: string, name: string) {
+    super(`${server}: no tool "${name}"`);
+    this.name = "McpToolNotFoundError";
+  }
+}
+
 /**
  * One tool call outside a chat (e.g. from a workflow step): connect, call,
  * return the content. A server asking for input fails the call, since there
@@ -539,7 +547,7 @@ export async function callMcpTool(
   try {
     const definitions = await client.connect();
     const def = definitions.find((d) => d.name === name);
-    if (!def) throw new Error(`${server.name}: no tool "${name}"`);
+    if (!def) throw new McpToolNotFoundError(server.name, name);
     const result = await client.callTool(name, args, collectHeaderParams(def.inputSchema));
     if (result.kind !== "complete") {
       throw new Error(`${server.name}: tool "${name}" asked for user input outside a chat`);

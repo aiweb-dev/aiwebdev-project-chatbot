@@ -16,7 +16,14 @@ import { mapGatewayError } from "../ai/gateway";
 import { evictAISettings } from "../ai/settings";
 import { isEffort } from "../ai/types";
 import { customModel, loadUserModels } from "../providers";
-import { tools, createExecuteCodeTool, createFileBugReportTool, issueTrackerLoaded } from "../tools";
+import {
+  tools,
+  createExecuteCodeTool,
+  createFileBugReportTool,
+  createConnectIssueTrackerTool,
+  CONNECT_ISSUE_TRACKER,
+  issueTrackerLoaded,
+} from "../tools";
 import { loadMcpTools } from "../mcp";
 import { issueTrackerAuth } from "../mcp/config";
 import { isConnected } from "../oauth/tokens";
@@ -68,6 +75,15 @@ chat.post("/chat", async (c) => {
   }
   const chatId = typeof rawChatId === "string" && rawChatId.length <= 200 ? rawChatId : undefined;
   const supportsTools = config.supportsTools;
+  // A tool call the user has approved or declined runs at the start of this
+  // request, which needs a model with tools. Picking one without (or the page
+  // reloading onto one) would otherwise fail with a generic stream error.
+  if (!supportsTools && awaitsToolRun(messages)) {
+    return c.json(
+      { error: `${config.name} can't use tools, so it can't continue this step. Pick a model that supports tools, then continue.` },
+      400
+    );
+  }
 
   // Requests with a chat id are saved to it (design §8); ones without (evals,
   // smoke tests) aren't. Ownership is checked before any
@@ -102,14 +118,29 @@ chat.post("/chat", async (c) => {
   }
 
   // With per-user OAuth, a user who hasn't connected the issue tracker (or
-  // whose refresh token just stopped working) is offered the connect link.
-  const connectUrl =
-    supportsTools && issueTrackerAuth(c.env) === "oauth" && !(await isConnected(c.env.DB, owner))
-      ? `/oauth/connect?return_to=${encodeURIComponent(chatId ? `/c/${chatId}` : "/")}`
-      : undefined;
+  // whose refresh token just stopped working) can be asked to connect in the
+  // chat (design D1).
+  const oauthTracker = supportsTools && issueTrackerAuth(c.env) === "oauth";
+  const needsTrackerConnect = oauthTracker && !(await isConnected(c.env.DB, owner));
   // Connected, but the tracker's tools didn't load on this request (it's down
   // or misconfigured): the prompt says so instead of offering a bug report.
-  const issueTrackerDown = supportsTools && !connectUrl && !issueTrackerLoaded(mcpTools);
+  const issueTrackerDown = supportsTools && !needsTrackerConnect && !issueTrackerLoaded(mcpTools);
+
+  const allTools: ToolSet = {
+    ...tools,
+    ...mcpTools,
+    loadSkill,
+    executeCode: createExecuteCodeTool(c.env),
+    // Its workflow files with the user's issue-tracker credential.
+    ...(!needsTrackerConnect &&
+      issueTrackerLoaded(mcpTools) && { fileBugReport: createFileBugReportTool(c.env, { userId, chatId, model: modelId, effort }) }),
+    // Registered whenever OAuth is on, so an approved call can still run once
+    // the user has connected; offered to the model only while they haven't.
+    ...(oauthTracker && { [CONNECT_ISSUE_TRACKER]: createConnectIssueTrackerTool(c.env, owner) }),
+  };
+  const activeTools = needsTrackerConnect
+    ? undefined
+    : Object.keys(allTools).filter((name) => name !== CONNECT_ISSUE_TRACKER);
 
   const baseModel = config.create();
   // Each call gets its own guardrail instance: the middleware tracks which
@@ -131,22 +162,15 @@ chat.post("/chat", async (c) => {
   const result = streamText({
     model: guarded(),
     system: buildSystemPrompt({
-      issueTrackerConnectUrl: connectUrl,
+      issueTrackerNotConnected: needsTrackerConnect,
       issueTrackerUnreachable: issueTrackerDown,
     }),
     messages: modelMessages,
     providerOptions: config.options(effort),
     headers,
     ...(supportsTools && {
-      tools: {
-        ...tools,
-        ...mcpTools,
-        loadSkill,
-        executeCode: createExecuteCodeTool(c.env),
-        // Its workflow files with the user's issue-tracker credential.
-        ...(!connectUrl &&
-          issueTrackerLoaded(mcpTools) && { fileBugReport: createFileBugReportTool(c.env, { userId, chatId, model: modelId, effort }) }),
-      },
+      tools: allTools,
+      ...(activeTools && { activeTools }),
       stopWhen: isStepCount(5),
     }),
     runtimeContext: {
@@ -211,7 +235,9 @@ chat.post("/chat", async (c) => {
 
       // Once the answer is complete, add follow-ups (and a title on the first
       // exchange) to the same assistant message, then finish it.
-      const { messages: answer } = await result.response;
+      // Includes the result of a call approved before this request, which runs
+      // ahead of the first step (`response.messages` covers the last step only).
+      const answer = await result.responseMessages;
       const calls: ModelCall[] = (await result.steps).map((step) => ({
         usage: step.usage,
         headers: step.response.headers,
@@ -258,5 +284,14 @@ chat.post("/chat", async (c) => {
     consumeSseStream: ({ stream }) => c.executionCtx.waitUntil(consumeStream({ stream })),
   });
 });
+
+/** The last message is an assistant message with a tool call the user has answered (approved or declined), still to run. */
+function awaitsToolRun(messages: UIMessage[]): boolean {
+  const last = messages.at(-1);
+  return (
+    last?.role === "assistant" &&
+    last.parts.some((part) => "state" in part && part.state === "approval-responded")
+  );
+}
 
 export default chat;

@@ -33,16 +33,19 @@ export function getMcpServers(env: AppEnv["Bindings"]): McpServerConfig[] {
   return [
     {
       name: "cf-docs",
+      title: "Cloudflare Docs",
       url: "https://docs.mcp.cloudflare.com/mcp",
       enabled: true,
     },
     {
       name: "deepwiki",
+      title: "DeepWiki",
       url: "https://mcp.deepwiki.com/mcp",
       enabled: true,
     },
     {
       name: "issue-tracker",
+      title: "Issue tracker",
       url: issueTrackerUrl,
       enabled: true,
       // No credential (not connected, or deployed with dev tokens) skips it.

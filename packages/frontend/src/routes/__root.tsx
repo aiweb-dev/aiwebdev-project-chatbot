@@ -4,6 +4,7 @@ import { useEffect } from "react";
 import { SquarePenIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ChatHistory } from "@/components/chat-history";
+import { ConnectionsMenu } from "@/components/connections-menu";
 import { signInUrl } from "@/lib/auth";
 import { ChatSessionProvider, newChatId, useChatSession, type ConversationUsage } from "@/lib/chat-session";
 
@@ -55,6 +56,7 @@ function Header() {
           <SquarePenIcon />
           New chat
         </Button>
+        <ConnectionsMenu />
         <UserButton />
       </div>
     </header>

@@ -26,7 +26,14 @@ const makeTool = vi.hoisted(() => async () => {
 });
 vi.mock("../tools", async () => {
   const dummy = await makeTool();
-  return { tools: {}, createExecuteCodeTool: () => dummy, createFileBugReportTool: () => dummy, issueTrackerLoaded: () => false };
+  return {
+    tools: {},
+    createExecuteCodeTool: () => dummy,
+    createFileBugReportTool: () => dummy,
+    createConnectIssueTrackerTool: () => dummy,
+    CONNECT_ISSUE_TRACKER: "connectIssueTracker",
+    issueTrackerLoaded: () => false,
+  };
 });
 vi.mock("../skills", async () => ({ loadSkill: await makeTool(), buildSkillsPrompt: () => "" }));
 vi.mock("../oauth/tokens", () => ({ isConnected: async () => true }));
@@ -117,6 +124,25 @@ describe("POST /api/chat model and effort checks", () => {
     const res = await post({ messages: [userMessage], model: "openai/gpt-6-luna" });
     expect(res.status).toBe(400);
     expect(await res.json()).toEqual({ error: "Unknown model: openai/gpt-6-luna" });
+  });
+
+  it("400 when a model without tools would have to run an answered tool call", async () => {
+    userMeta.public = { aiProvider: "ollama", ollamaHost: "https://tunnel.example", ollamaModel: "tiny:1b" };
+    vi.stubGlobal(
+      "fetch",
+      async (url: string) =>
+        new Response(JSON.stringify(String(url).endsWith("/api/tags") ? { models: [{ name: "tiny:1b" }] } : { capabilities: ["completion"] }))
+    );
+    const answered = {
+      id: "a1",
+      role: "assistant",
+      parts: [
+        { type: "tool-connectIssueTracker", toolCallId: "tc1", state: "approval-responded", input: {}, approval: { id: "ap1", approved: true } },
+      ],
+    };
+    const res = await post({ messages: [userMessage, answered], model: "ollama/tiny:1b" });
+    expect(res.status).toBe(400);
+    expect(((await res.json()) as { error: string }).error).toMatch(/can't use tools.*Pick a model that supports tools/);
   });
 
   it("treats an empty effort as the model's default", async () => {

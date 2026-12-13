@@ -4,6 +4,8 @@ import type { CredentialSource } from "./credentials";
 export interface McpServerConfig {
   /** Short slug; becomes the tool-name prefix, e.g. "cf-docs" → "cf-docs_search_docs" */
   name: string;
+  /** Display name, e.g. "Cloudflare Docs", for the Connections menu */
+  title?: string;
   /** Streamable HTTP endpoint */
   url: string;
   enabled: boolean;

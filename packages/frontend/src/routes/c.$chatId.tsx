@@ -66,6 +66,7 @@ import { BoxIcon, MessageSquareIcon } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Confirmation } from "@/components/ai-elements/confirmation";
 import { BugReportCard } from "@/components/ai-elements/bug-report-card";
+import { ConnectCard } from "@/components/ai-elements/connect-card";
 import { Suggestions } from "@/components/ai-elements/suggestions";
 import { sumUsage, useChatSession, type MessageUsage } from "@/lib/chat-session";
 import {
@@ -138,6 +139,11 @@ function errorText(error: Error): string {
 
 const isAwaitingApproval = (message: ChatMessage | undefined) =>
   message?.parts.some((part) => "state" in part && part.state === "approval-requested") ?? false;
+
+/** Answered (approved or declined) but not yet run: the request that runs it failed, e.g. on a model without tools. */
+const hasAnsweredApproval = (message: ChatMessage | undefined) =>
+  message?.role === "assistant" &&
+  message.parts.some((part) => "state" in part && part.state === "approval-responded");
 
 export const Route = createFileRoute("/c/$chatId")({
   // A chat that was never answered isn't saved yet: open it empty.
@@ -376,6 +382,9 @@ function ChatPage({ id, initialMessages }: { id: string; initialMessages: ChatMe
                         const { instanceId } = part.output as { instanceId: string };
                         return <BugReportCard key={i} instanceId={instanceId} />;
                       }
+                      if (part.type === "tool-connectIssueTracker") {
+                        return <ConnectCard key={i} part={part as ToolPart} onAnswer={addToolApprovalResponse} />;
+                      }
                       if (part.type.startsWith("tool-") || part.type === "dynamic-tool") {
                         const toolPart = part as ToolPart;
                         const elicitation = elicitationFor(message, toolPart.toolCallId);
@@ -423,6 +432,12 @@ function ChatPage({ id, initialMessages }: { id: string; initialMessages: ChatMe
           {error && (
             <p role="alert" className="mx-auto max-w-xl rounded-md border border-destructive/40 px-3 py-2 text-sm text-destructive">
               {errorText(error)}
+              {status !== "streaming" && status !== "submitted" && hasAnsweredApproval(last) && (
+                // With no message, sendMessage resends the answered step.
+                <Button variant="outline" size="sm" className="ml-2" onClick={() => sendMessage()}>
+                  Continue
+                </Button>
+              )}
             </p>
           )}
         </ConversationContent>

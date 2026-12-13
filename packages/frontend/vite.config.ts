@@ -24,10 +24,14 @@ export default defineConfig({
         target: "http://localhost:8788",
         changeOrigin: true,
       },
-      // Connecting the issue tracker (full-page redirects, not fetches)
+      // Connecting the issue tracker (full-page redirects, not fetches).
+      // `xfwd` sends X-Forwarded-Host/Proto, so Clerk sees the page's origin:
+      // otherwise a navigation with a localhost:5173 Referer (the connect
+      // popup) looks cross-origin and Clerk demands a handshake (a 401 here).
       "/oauth": {
         target: "http://localhost:8788",
         changeOrigin: true,
+        xfwd: true,
       },
     },
   },
