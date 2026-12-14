@@ -6,52 +6,66 @@ Restricts the deployed app to signed-in users through Cloudflare Zero Trust Acce
 
 ## Requirements
 
-### Requirement: Edge-enforced login
-Login SHALL be enforced by a Cloudflare Zero Trust Access self-hosted application on `chatbot.course-projects.ai-web.dev`, with Clerk as its OIDC identity provider, covering every path including `/api/*`. The app itself MUST NOT implement sign-in.
-
-#### Scenario: Unauthenticated visit
-- **WHEN** a visitor without an Access session opens the production URL
-- **THEN** Cloudflare Access redirects them to sign in before any app asset or API is served
-
 ### Requirement: No bypass hostnames
-The Worker's `workers.dev` URL and preview URLs MUST be disabled, because Access protects only the custom hostname.
+The Worker's `workers.dev` URL and preview URLs MUST stay disabled, so the app is reachable only on its production hostname, where Clerk sessions are shared with the course website.
 
 #### Scenario: workers.dev request
 - **WHEN** someone requests the Worker's `workers.dev` hostname
 - **THEN** the Worker is not reachable there
 
-### Requirement: Access JWT verification
-When a request carries `Cf-Access-Jwt-Assertion` and both `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD` are set, the Worker SHALL verify the JWT's signature against the team's JWKS (`<team>/cdn-cgi/access/certs`), its issuer against `ACCESS_TEAM_DOMAIN` and its audience against `ACCESS_AUD`.
+### Requirement: In-app Clerk sign-in
+The app SHALL sign users in with Clerk, using the same Clerk instance as the course website in each environment: the development instance locally and the production instance when deployed.
 
-#### Scenario: Valid token
-- **WHEN** a request carries a valid Access JWT for the configured team and audience
-- **THEN** the request is attributed to the token's user
+#### Scenario: Same account as the website
+- **WHEN** a learner who has an ai-web.dev account signs in to the chatbot with the same credentials
+- **THEN** they are signed in as the same Clerk user the website knows
 
-#### Scenario: Wrong audience
-- **WHEN** the JWT's audience does not match `ACCESS_AUD`
-- **THEN** verification fails
+### Requirement: Session carried over from the website
+On the production domain, a user already signed in on the course website SHALL be signed in to the chatbot without signing in again.
 
-### Requirement: User identity for tracing
-The verified user ID SHALL be the JWT `email` claim, else its `sub` claim, else none (for example, service tokens). This identity SHALL be used only to label traces, not to authorize requests.
+#### Scenario: Arriving from the website
+- **WHEN** a learner signed in on `ai-web.dev` opens `chatbot.course-projects.ai-web.dev`
+- **THEN** the chat opens signed in as that learner, with no sign-in form
 
-#### Scenario: Identity without email
-- **WHEN** a valid JWT has no `email` but has `sub`
-- **THEN** the user ID is the `sub` value
+### Requirement: Sign-in page
+The chatbot SHALL have its own sign-in page. A signed-out visitor SHALL see it instead of the chat, and after signing in SHALL return to the page they asked for.
 
-### Requirement: Anonymous fallback
-A request without the Access header, or whose JWT fails verification, SHALL proceed as anonymous. A verification failure SHALL be logged as a warning. No JWKS fetch SHALL happen for requests without the header.
+#### Scenario: Signed-out deep link
+- **WHEN** a signed-out visitor opens `/c/<chatId>`
+- **THEN** the sign-in page is shown, and after signing in the visitor lands on `/c/<chatId>`
 
-#### Scenario: Local development
-- **WHEN** a request reaches `wrangler dev` without an Access header
-- **THEN** it is served anonymously with no JWKS request
+### Requirement: Signing out
+The header SHALL offer a user menu with a sign-out action.
 
-#### Scenario: Invalid token
-- **WHEN** a request carries an expired Access JWT
-- **THEN** the request is served anonymously and a warning is logged
+#### Scenario: Sign out
+- **WHEN** a signed-in user chooses sign out
+- **THEN** the sign-in page is shown and API requests are refused until they sign in again
 
-### Requirement: JWKS caching
-The JWKS for each team domain SHALL be reused across requests within an isolate and re-fetched only when keys rotate.
+### Requirement: API routes require authentication
+Every `/api/*` route and every `/oauth/*` route except the OAuth client metadata document SHALL require a valid Clerk session or a Clerk API key. A request without one MUST get HTTP 401 with `{ "error": "auth_required" }`, and no model, tool or database work SHALL run.
 
-#### Scenario: Repeated requests
-- **WHEN** many authenticated requests hit one isolate
-- **THEN** the JWKS is fetched once
+#### Scenario: Signed-out API call
+- **WHEN** a request without a Clerk session or API key posts to `/api/chat`
+- **THEN** the response is 401 `{ "error": "auth_required" }` and no model is called
+
+#### Scenario: Client metadata stays public
+- **WHEN** the issue tracker fetches the chatbot's OAuth client metadata without credentials
+- **THEN** it receives the JSON document
+
+### Requirement: API keys for automation
+The API SHALL accept a Clerk API key in the `Authorization: Bearer` header in place of a session. The request SHALL act as the user who owns the key.
+
+#### Scenario: Eval run
+- **WHEN** the eval provider posts to `/api/chat` with a valid Clerk API key for the CI user
+- **THEN** the request is served as the CI user, with the CI user's gateway
+
+#### Scenario: Revoked key
+- **WHEN** a request carries a revoked API key
+- **THEN** the response is 401
+
+### Requirement: User identity
+The authenticated user's identity SHALL be their Clerk user id. It SHALL own conversations, issue-tracker connections and bug reports, and SHALL select the AI Gateway credentials used for their requests.
+
+#### Scenario: Two users
+- **WHEN** two different signed-in users send messages
+- **THEN** each request uses its own user's gateway and is stored under its own user

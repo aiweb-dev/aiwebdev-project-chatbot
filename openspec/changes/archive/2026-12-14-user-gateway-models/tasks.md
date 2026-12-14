@@ -32,7 +32,7 @@
 
 - [x] 5.1 Implement discovery (design D5): host from settings with the dev-only `OLLAMA_BASE_URL` fallback, http/https only, `/api/tags` plus parallel `/api/show` under one 3-second signal, a 60-second cache per host, and capabilities mapped to `supportsTools`, `efforts` and `details`. Verify with unit tests on fixture responses: a tools model, a model without tools, a thinking model (with and without named levels, both offering `off` and `high`), a failing `/api/show`, a timeout, and a non-http host.
 - [x] 5.2 Resolve `ollama/<name>` ids through discovery, with `ollama-ai-provider-v2` at `{host}/api` and `think` set from the effort. Verify by chatting locally with `ollama/gemma4:12b` at effort `off` (no reasoning parts) and `high` (reasoning parts).
-- [ ] 5.3 Write `docs/ollama-tunnel.md` (design D11): quick tunnel with the host-header rewrite, `OLLAMA_ORIGINS`, saving the host in the website settings, checking it, stopping it, the security warning, and the optional named tunnel. Link it from the README and AGENTS.md. Verify by following the guide against the deployed chatbot (task 9.3).
+- [x] 5.3 Write `docs/ollama-tunnel.md` (design D11): quick tunnel with the host-header rewrite, `OLLAMA_ORIGINS`, saving the host in the website settings, checking it, stopping it, the security warning, and the optional named tunnel. Link it from the README and AGENTS.md. Verify by following the guide against the deployed chatbot (task 9.3).
 
 ## 6. API: models endpoint and chat route
 
@@ -55,7 +55,7 @@
 
 ## 9. Evals, CI, docs and rollout checks
 
-- [ ] 9.1 Eval provider: send `Authorization: Bearer $CLERK_EVAL_API_KEY` on chat, status and decision calls, and fail fast when it's unset. Update `.github/workflows/evals.yml`: add the dev-instance Clerk keys to `.dev.vars`, drop `AI_GATEWAY_TOKEN` and the app's `OPENAI_API_KEY` line from `.dev.vars` (keep the grader's), and add the `CLERK_EVAL_API_KEY` secret. Verify by running `pnpm eval:tools` locally with the CI user's key, then running the Evals workflow manually once.
+- [x] 9.1 Eval provider: send `Authorization: Bearer $CLERK_EVAL_API_KEY` on chat, status and decision calls, and fail fast when it's unset. Update `.github/workflows/evals.yml`: add the dev-instance Clerk keys to `.dev.vars`, drop `AI_GATEWAY_TOKEN` and the app's `OPENAI_API_KEY` line from `.dev.vars` (keep the grader's), and add the `CLERK_EVAL_API_KEY` secret. Verify by running `pnpm eval:tools` locally with the CI user's key, then running the Evals workflow manually once.
 - [x] 9.2 Update AGENTS.md (auth, providers, models endpoint, env table, the token cap removed, the Ollama tunnel link) and the README setup steps. Verify that every variable in `.dev.vars.example` and the frontend `.env.example` appears in the env table, and that no removed variable remains.
 - [x] 9.3 Rollout per the design's Migration Plan: Clerk origins and redirects, secrets, remote migration `0004`, deploy behind Access, smoke test (sign-in carried over from ai-web.dev, `/api/models`, a chat on each launch model, a bug report, an Ollama tunnel per the docs), delete the Access app, then remove the old secrets. Verify that a signed-out visitor gets the Clerk sign-in page, `/oauth/client-metadata.json` is public, and `wrangler secret list` shows no `OPENAI_API_KEY` or `AI_GATEWAY_TOKEN`.
 

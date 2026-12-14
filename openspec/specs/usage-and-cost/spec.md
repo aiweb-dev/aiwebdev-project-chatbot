@@ -24,15 +24,8 @@ The system SHALL estimate each message's cost from a per-model price table, and 
 - **WHEN** a model has no entry in the price table (e.g. a local model)
 - **THEN** its tokens are counted and its cost is shown as unknown, not as zero
 
-### Requirement: Per-conversation token cap
-The backend SHALL refuse a new request once the conversation's stored token total reaches a configured cap, with an error the UI shows plainly.
-
-#### Scenario: Cap reached
-- **WHEN** a conversation's total has reached the cap and the user sends another message
-- **THEN** no model call is made, and the UI says the conversation's token budget is used up
-
 ### Requirement: Cached repeats
-Requests eligible for gateway caching SHALL be served from the cache when repeated, and cached tokens SHALL be reported as such.
+Requests eligible for gateway caching SHALL be served from the user's gateway cache when repeated, and cached tokens SHALL be reported as such.
 
 #### Scenario: Repeated prompt
 - **WHEN** the same eligible request is sent twice
