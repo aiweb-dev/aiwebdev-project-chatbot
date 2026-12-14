@@ -12,13 +12,26 @@ vi.mock("@clerk/backend", () => ({
   }),
 }));
 const saved = vi.hoisted(() => [] as unknown[]);
+const saveCalls = vi.hoisted(() => [] as { messages: { role: string; parts: { type: string; text?: string }[] }[]; seq: number }[]);
 vi.mock("../chats/store", () => ({
-  claimChat: async () => ({ owned: true, titled: true }),
-  saveChat: async (_db: unknown, _id: string, { messages }: { messages: unknown }) => void saved.push(JSON.stringify(messages)),
+  claimChat: async () => ({ owned: true, titled: true, seq: 7 }),
+  saveChat: async (_db: unknown, _id: string, call: { messages: never[]; seq: number }) => {
+    saved.push(JSON.stringify(call.messages));
+    saveCalls.push(call);
+    return true;
+  },
+  fallbackTitle: () => "fallback",
   loadChat: async () => null,
   listChats: async () => [],
 }));
-vi.mock("../mcp", () => ({ loadMcpTools: async () => ({ tools: {}, close: async () => {} }) }));
+// `mcpLoad.gate`, when set, holds tool loading open (to abort while it runs).
+const mcpLoad = vi.hoisted(() => ({ gate: null as Promise<void> | null, closed: 0 }));
+vi.mock("../mcp", () => ({
+  loadMcpTools: async () => {
+    await mcpLoad.gate;
+    return { tools: {}, close: async () => void mcpLoad.closed++ };
+  },
+}));
 const makeTool = vi.hoisted(() => async () => {
   const { tool } = await import("ai");
   const { z } = await import("zod");
@@ -62,8 +75,8 @@ app.route("/api", chatRoutes);
 app.route("/api", modelsRoutes);
 const executionCtx = { waitUntil: () => {}, passThroughException: () => {} } as unknown as ExecutionContext;
 
-const post = (body: object) =>
-  app.request("/api/chat", { method: "POST", body: JSON.stringify(body) }, env, executionCtx);
+const post = (body: object, signal?: AbortSignal) =>
+  app.request("/api/chat", { method: "POST", body: JSON.stringify(body), signal }, env, executionCtx);
 const userMessage = { id: "m1", role: "user", parts: [{ type: "text", text: "hi" }] };
 
 beforeEach(() => {
@@ -72,6 +85,9 @@ beforeEach(() => {
   userMeta.public = {};
   userMeta.private = {};
   saved.length = 0;
+  saveCalls.length = 0;
+  mcpLoad.gate = null;
+  mcpLoad.closed = 0;
 });
 afterEach(() => vi.unstubAllGlobals());
 
@@ -196,5 +212,138 @@ describe("a chat through a mocked gateway", () => {
     const text = await res.text();
     expect(text).toContain("Reconnect it in your AI settings");
     expect(text).not.toContain(TOKEN);
+  });
+});
+
+/** A gateway stream that sends `chunks`, then stays open until the request is aborted. */
+function hangingSse(init: RequestInit | undefined, ...chunks: object[]) {
+  const encoder = new TextEncoder();
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const c of chunks) controller.enqueue(encoder.encode(`data: ${JSON.stringify(c)}\n\n`));
+      init?.signal?.addEventListener("abort", () => controller.error(init.signal?.reason));
+    },
+  });
+  return new Response(body, { headers: { "content-type": "text/event-stream" } });
+}
+
+/** Reads the response until `text` shows up (or the stream ends). */
+async function readUntil(res: Response, text: string) {
+  const reader = res.body!.getReader();
+  const decoder = new TextDecoder();
+  let seen = "";
+  while (!seen.includes(text)) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    seen += decoder.decode(value);
+  }
+  return seen;
+}
+
+const until = (check: () => boolean) => vi.waitFor(() => expect(check()).toBe(true), { timeout: 2000 });
+
+describe("stopping a reply (design D4)", () => {
+  it("aborts generation and saves the partial reply, without follow-ups", async () => {
+    userMeta.private = { aiGateway: gateway };
+    const gatewaySignals: AbortSignal[] = [];
+    vi.stubGlobal("fetch", async (_url: unknown, init?: RequestInit) => {
+      if (init?.signal) gatewaySignals.push(init.signal);
+      return hangingSse(init, {
+        id: "c1",
+        object: "chat.completion.chunk",
+        choices: [{ index: 0, delta: { role: "assistant", content: "Partial answer" } }],
+      });
+    });
+    const stop = new AbortController();
+    const res = await post({ id: "chat-stop", messages: [userMessage] }, stop.signal);
+    expect(await readUntil(res, "Partial answer")).toContain("Partial answer");
+
+    stop.abort();
+    await until(() => saveCalls.length === 1);
+
+    const [{ messages, seq }] = saveCalls;
+    expect(seq).toBe(7);
+    expect(messages.map((m) => m.role)).toEqual(["user", "assistant"]);
+    const reply = messages[1].parts;
+    expect(reply.filter((p) => p.type === "text").map((p) => p.text).join("")).toBe("Partial answer");
+    expect(reply.some((p) => p.type === "data-followups")).toBe(false);
+    // The gateway call was cancelled, and MCP sessions were closed.
+    expect(gatewaySignals[0]?.aborted).toBe(true);
+    await until(() => mcpLoad.closed === 1);
+  });
+
+  it("saves only the user's message when stopped before any output", async () => {
+    userMeta.private = { aiGateway: gateway };
+    vi.stubGlobal("fetch", async (_url: unknown, init?: RequestInit) => hangingSse(init));
+    const stop = new AbortController();
+    const res = await post({ id: "chat-stop-early", messages: [userMessage] }, stop.signal);
+    const reader = res.body!.getReader();
+    void reader.read(); // the stream has started; nothing visible has arrived
+    stop.abort();
+    await until(() => saveCalls.length === 1);
+    expect(saveCalls[0].messages.map((m) => m.role)).toEqual(["user"]);
+    await until(() => mcpLoad.closed === 1);
+  });
+
+  it("stops before the model when the client leaves while tools load", async () => {
+    userMeta.private = { aiGateway: gateway };
+    const gatewayCalls: unknown[] = [];
+    vi.stubGlobal("fetch", async (url: unknown) => {
+      gatewayCalls.push(url);
+      return new Response(null, { status: 500 });
+    });
+    let release!: () => void;
+    mcpLoad.gate = new Promise<void>((resolve) => (release = resolve));
+    const stop = new AbortController();
+    const pending = post({ id: "chat-stop-loading", messages: [userMessage] }, stop.signal);
+    stop.abort();
+    release();
+    const res = await pending;
+    expect(res.status).toBe(499);
+    expect(gatewayCalls).toEqual([]);
+    expect(saveCalls.map((c) => c.messages.map((m) => m.role))).toEqual([["user"]]);
+    await until(() => mcpLoad.closed === 1);
+  });
+
+  it("closes a tool call cut off mid-way as stopped, so the next turn isn't refused", async () => {
+    userMeta.private = { aiGateway: gateway };
+    vi.stubGlobal("fetch", async (_url: unknown, init?: RequestInit) =>
+      hangingSse(
+        init,
+        { id: "c1", object: "chat.completion.chunk", choices: [{ index: 0, delta: { role: "assistant", content: "Running it." } }] },
+        {
+          id: "c1",
+          object: "chat.completion.chunk",
+          choices: [
+            {
+              index: 0,
+              delta: { tool_calls: [{ index: 0, id: "call_1", type: "function", function: { name: "executeCode", arguments: '{"co' } }] },
+            },
+          ],
+        }
+      )
+    );
+    const stop = new AbortController();
+    const res = await post({ id: "chat-stop-tool", messages: [userMessage] }, stop.signal);
+    await readUntil(res, "tool-input-start");
+    stop.abort();
+    await until(() => saveCalls.length === 1);
+    const tool = saveCalls[0].messages[1].parts.find((p) => p.type === "tool-executeCode") as
+      | { state: string; errorText?: string }
+      | undefined;
+    expect(tool).toMatchObject({ state: "output-error", errorText: "Stopped by the user." });
+  });
+
+  it("passes the request's number to the save of a finished answer", async () => {
+    userMeta.private = { aiGateway: gateway };
+    vi.stubGlobal("fetch", async () =>
+      sse(
+        { id: "c1", object: "chat.completion.chunk", choices: [{ index: 0, delta: { role: "assistant", content: "Done." } }] },
+        { id: "c1", object: "chat.completion.chunk", choices: [{ index: 0, delta: {}, finish_reason: "stop" }] }
+      )
+    );
+    await (await post({ id: "chat-done", messages: [userMessage] })).text();
+    await until(() => saveCalls.length === 1);
+    expect(saveCalls[0].seq).toBe(7);
   });
 });

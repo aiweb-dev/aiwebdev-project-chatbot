@@ -62,12 +62,16 @@ import {
   SandboxHeader,
   SandboxTabs,
 } from "@/components/ai-elements/sandbox";
-import { BoxIcon, MessageSquareIcon } from "lucide-react";
+import { BoxIcon, MessageSquareIcon, SquareIcon } from "lucide-react";
+import { TraceIcon, TraceLine, TraceTitle } from "@/components/ui/trace";
+import { afterStop, STOPPED_TOOL_ERROR } from "@/lib/stop";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Confirmation } from "@/components/ai-elements/confirmation";
 import { BugReportCard } from "@/components/ai-elements/bug-report-card";
 import { ConnectCard } from "@/components/ai-elements/connect-card";
 import { Suggestions } from "@/components/ai-elements/suggestions";
+import { ProgressRow } from "@/components/ai-elements/progress-row";
+import { deriveProgress } from "@/lib/progress";
 import { sumUsage, useChatSession, type MessageUsage } from "@/lib/chat-session";
 import {
   Tool as ToolDisplay,
@@ -79,18 +83,20 @@ import {
 
 function ToolInvocation({ part }: { part: ToolPart }) {
   const [open, setOpen] = useState(false);
+  // A call closed by Stop stays collapsed: there's no result to show.
+  const stopped = part.state === "output-error" && part.errorText === STOPPED_TOOL_ERROR;
   useEffect(() => {
-    if (part.state === "output-available" || part.state === "output-error") {
+    if (part.state === "output-available" || (part.state === "output-error" && !stopped)) {
       setOpen(true);
     }
-  }, [part.state]);
+  }, [part.state, stopped]);
 
   return (
     <ToolDisplay open={open} onOpenChange={setOpen}>
       {part.type === "dynamic-tool" ? (
-        <ToolHeader type={part.type} state={part.state} toolName={part.toolName} />
+        <ToolHeader type={part.type} state={part.state} toolName={part.toolName} stopped={stopped} />
       ) : (
-        <ToolHeader type={part.type} state={part.state} />
+        <ToolHeader type={part.type} state={part.state} stopped={stopped} />
       )}
       <ToolContent>
         <ToolInput input={part.input} />
@@ -238,7 +244,7 @@ function ChatPage({ id, initialMessages }: { id: string; initialMessages: ChatMe
         body: () => ({ model: modelRef.current, effort: effortRef.current }),
       })
   );
-  const { messages, sendMessage, status, error, addToolApprovalResponse } = useChat<ChatMessage>({
+  const { messages, sendMessage, setMessages, stop, status, error, addToolApprovalResponse } = useChat<ChatMessage>({
     // The id rides along as `id` in the request body; the backend saves the chat under it.
     id,
     messages: initialMessages,
@@ -247,6 +253,22 @@ function ChatPage({ id, initialMessages }: { id: string; initialMessages: ChatMe
     sendAutomaticallyWhen: lastAssistantMessageIsCompleteWithApprovalResponses,
   });
   const { setTitle, setUsage, refreshChats } = useChatSession();
+
+  // Replies the user stopped on this page; each gets a "Stopped" marker.
+  const [stoppedIds, setStoppedIds] = useState<ReadonlySet<string>>(() => new Set());
+  // Stop ends the request, which aborts generation on the server too. The page
+  // then matches what the server saves: a reply that showed nothing is
+  // dropped, and a cut-off tool call is closed as stopped (design D4).
+  const handleStop = async () => {
+    await stop();
+    let stoppedId: string | undefined;
+    setMessages((current) => {
+      const result = afterStop(current);
+      stoppedId = result.stoppedId;
+      return result.messages;
+    });
+    if (stoppedId) setStoppedIds((prev) => new Set(prev).add(stoppedId!));
+  };
 
   const send = (text: string) => {
     sendMessage({ text });
@@ -291,7 +313,7 @@ function ChatPage({ id, initialMessages }: { id: string; initialMessages: ChatMe
   // Chips belong to the latest answer only, and hide while a reply is in flight.
   const last = messages.at(-1);
   const suggestions =
-    status === "ready" && last?.role === "assistant" && !isAwaitingApproval(last)
+    status === "ready" && last?.role === "assistant" && !isAwaitingApproval(last) && !stoppedIds.has(last.id)
       ? followupsOf(last)?.suggestions
       : undefined;
 
@@ -335,6 +357,7 @@ function ChatPage({ id, initialMessages }: { id: string; initialMessages: ChatMe
                           <Reasoning
                             key={i}
                             isStreaming={part.state === "streaming"}
+                            isEmpty={part.text.length === 0}
                           >
                             <ReasoningTrigger />
                             <ReasoningContent>{part.text}</ReasoningContent>
@@ -423,12 +446,21 @@ function ChatPage({ id, initialMessages }: { id: string; initialMessages: ChatMe
                     })}
                   </MessageContent>
                 </Message>
+                {stoppedIds.has(message.id) && (
+                  <TraceLine className="mt-2">
+                    <TraceIcon>
+                      <SquareIcon />
+                    </TraceIcon>
+                    <TraceTitle>Stopped</TraceTitle>
+                  </TraceLine>
+                )}
                 {message === last && suggestions && (
                   <Suggestions className="mt-2" suggestions={suggestions} onSuggestionClick={send} />
                 )}
               </MessageScrollerItem>
             ))
           )}
+          <ProgressRow progress={deriveProgress(status, last)} />
           {error && (
             <p role="alert" className="mx-auto max-w-xl rounded-md border border-destructive/40 px-3 py-2 text-sm text-destructive">
               {errorText(error)}
@@ -562,7 +594,7 @@ function ChatPage({ id, initialMessages }: { id: string; initialMessages: ChatMe
                 </PromptInputSelect>
               )}
             </PromptInputTools>
-            <PromptInputSubmit status={status} disabled={!selectedModel} />
+            <PromptInputSubmit status={status} onStop={handleStop} disabled={!selectedModel} />
           </PromptInputFooter>
         </PromptInput>
       </PromptInputProvider>

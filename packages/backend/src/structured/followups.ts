@@ -57,6 +57,7 @@ export async function generateFollowups({
   messages,
   withTitle,
   headers,
+  abortSignal,
   onCall,
 }: {
   model: LanguageModel;
@@ -64,6 +65,8 @@ export async function generateFollowups({
   messages: ModelMessage[];
   withTitle: boolean;
   headers?: Record<string, string>;
+  /** The chat request's signal: a client that stops or leaves cancels this call too. */
+  abortSignal?: AbortSignal;
   /** Reports the call's usage, even when its output is then dropped. */
   onCall?: (call: ModelCall) => void;
 }): Promise<Followups | null> {
@@ -78,6 +81,7 @@ export async function generateFollowups({
       messages: endWithUserTurn(messages),
       output: Output.object({ schema: followupsSchema(withTitle), name: "followups" }),
       headers,
+      abortSignal,
       onStepEnd: (step) => onCall?.({ usage: step.usage, headers: step.response.headers }),
     });
     return parseFollowups(output, withTitle);

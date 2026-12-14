@@ -45,10 +45,19 @@ type CatalogEntry = {
 /** The default model for a user with nothing saved. */
 export const FALLBACK_MODEL = "@cf/google/gemma-4-26b-a4b-it";
 
-const anthropicEffort = (effort: Effort): ProviderOptions =>
-  effort === "off"
-    ? { anthropic: { thinking: { type: "disabled" } } }
-    : { anthropic: { thinking: { type: "adaptive" }, effort } };
+/**
+ * Anthropic effort levels. Thinking on asks for a summarized trace: Claude 5.x
+ * defaults to `display: "omitted"`, which streams thinking with empty text.
+ * How to turn thinking off differs by model: Sonnet 5.5 can't disable it and
+ * takes `between_tools` (no other field, no effort); Haiku 5.5 takes
+ * `disabled` at its default effort.
+ */
+const anthropicEffort =
+  (off: "disabled" | "between_tools") =>
+  (effort: Effort): ProviderOptions =>
+    effort === "off"
+      ? { anthropic: { thinking: { type: off } } }
+      : { anthropic: { thinking: { type: "adaptive", display: "summarized" }, effort } };
 
 /** To add a hosted model, add an entry here. */
 export const catalog: Record<string, CatalogEntry> = {
@@ -56,10 +65,13 @@ export const catalog: Record<string, CatalogEntry> = {
     name: "GPT-6 Luna",
     provider: "openai",
     supportsTools: true,
-    // Reasoning isn't streamed to the UI; reasoning tokens are billed as output.
+    // Reasoning is streamed as OpenAI's reasoning summary; reasoning tokens are billed as output.
     efforts: ["low", "medium", "high"],
     defaultEffort: "medium",
-    options: (effort) => ({ openai: { reasoningEffort: effort === "off" ? "none" : effort } }),
+    options: (effort) => ({
+      openai: { reasoningEffort: effort === "off" ? "none" : effort, reasoningSummary: "auto" },
+    }),
+    sendReasoning: true,
     // https://developers.openai.com/api/docs/models/gpt-6-luna (standard tier,
     // prompts up to 272K tokens; longer ones cost more and aren't modeled)
     price: { input: 0.1, cachedInput: 0.01, cacheWrite: 0.125, output: 0.5 },
@@ -82,7 +94,7 @@ export const catalog: Record<string, CatalogEntry> = {
     supportsTools: true,
     efforts: ["off", "low", "medium", "high"],
     defaultEffort: "medium",
-    options: anthropicEffort,
+    options: anthropicEffort("between_tools"),
     sendReasoning: true,
   },
   "anthropic/claude-haiku-5-5": {
@@ -91,7 +103,7 @@ export const catalog: Record<string, CatalogEntry> = {
     supportsTools: true,
     efforts: ["off", "low", "medium", "high"],
     defaultEffort: "off",
-    options: anthropicEffort,
+    options: anthropicEffort("disabled"),
     sendReasoning: true,
   },
 };

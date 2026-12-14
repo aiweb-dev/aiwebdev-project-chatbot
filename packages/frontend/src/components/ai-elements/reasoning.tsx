@@ -51,6 +51,12 @@ export type ReasoningProps = Omit<
   "open" | "onOpenChange"
 > & {
   isStreaming?: boolean;
+  /**
+   * The reasoning has no text (a provider that omits it): render one plain
+   * line, with nothing to expand. Hooks still run, so a part that gets text
+   * mid-stream turns into the collapsible, already open.
+   */
+  isEmpty?: boolean;
   open?: boolean;
   defaultOpen?: boolean;
   onOpenChange?: (open: boolean) => void;
@@ -64,6 +70,7 @@ export const Reasoning = memo(
   ({
     className,
     isStreaming = false,
+    isEmpty = false,
     open,
     defaultOpen,
     onOpenChange,
@@ -138,6 +145,16 @@ export const Reasoning = memo(
       [duration, isOpen, isStreaming, setIsOpen]
     );
 
+    if (isEmpty) {
+      return (
+        <ReasoningContext.Provider value={contextValue}>
+          <Trace className={cn("not-prose mb-4", className)}>
+            <ReasoningLine />
+          </Trace>
+        </ReasoningContext.Provider>
+      );
+    }
+
     return (
       <ReasoningContext.Provider value={contextValue}>
         <Trace className={cn("not-prose mb-4", className)}>
@@ -170,28 +187,27 @@ const defaultGetThinkingMessage = (isStreaming: boolean, duration?: number) => {
   return `Thought for ${duration}s`;
 };
 
-export const ReasoningTrigger = memo(
-  ({
-    className,
-    children,
-    getThinkingMessage = defaultGetThinkingMessage,
-    ...props
-  }: ReasoningTriggerProps) => {
-    const { isStreaming, duration } = useReasoning();
+/** "Thinking" while it streams, "Thought for Ns" after. */
+function ReasoningLine({
+  getThinkingMessage = defaultGetThinkingMessage,
+}: Pick<ReasoningTriggerProps, "getThinkingMessage">) {
+  const { isStreaming, duration } = useReasoning();
+  return (
+    <TraceLine status={isStreaming ? "running" : undefined}>
+      <TraceIcon>
+        <BrainIcon />
+      </TraceIcon>
+      <TraceTitle>{getThinkingMessage(isStreaming, duration)}</TraceTitle>
+    </TraceLine>
+  );
+}
 
-    return (
-      <TraceCollapsibleTrigger className={className} {...props}>
-        {children ?? (
-          <TraceLine status={isStreaming ? "running" : undefined}>
-            <TraceIcon>
-              <BrainIcon />
-            </TraceIcon>
-            <TraceTitle>{getThinkingMessage(isStreaming, duration)}</TraceTitle>
-          </TraceLine>
-        )}
-      </TraceCollapsibleTrigger>
-    );
-  }
+export const ReasoningTrigger = memo(
+  ({ className, children, getThinkingMessage, ...props }: ReasoningTriggerProps) => (
+    <TraceCollapsibleTrigger className={className} {...props}>
+      {children ?? <ReasoningLine getThinkingMessage={getThinkingMessage} />}
+    </TraceCollapsibleTrigger>
+  )
 );
 
 export type ReasoningContentProps = ComponentProps<

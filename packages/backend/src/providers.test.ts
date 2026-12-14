@@ -41,16 +41,31 @@ describe("catalog", () => {
 });
 
 describe("effort → provider options", () => {
-  it("OpenAI: reasoningEffort of the same name", async () => {
+  it("OpenAI: reasoningEffort of the same name, with a streamed reasoning summary", async () => {
     const luna = await find("openai/gpt-6-luna");
-    expect(luna.options("low")).toEqual({ openai: { reasoningEffort: "low" } });
-    expect(luna.options("high")).toEqual({ openai: { reasoningEffort: "high" } });
+    expect(luna.options("low")).toEqual({ openai: { reasoningEffort: "low", reasoningSummary: "auto" } });
+    expect(luna.options("high")).toEqual({ openai: { reasoningEffort: "high", reasoningSummary: "auto" } });
+    expect(luna.sendReasoning).toBe(true);
   });
 
-  it("Anthropic: adaptive thinking with an effort, or thinking disabled", async () => {
-    const sonnet = await find("anthropic/claude-sonnet-5-5");
-    expect(sonnet.options("high")).toEqual({ anthropic: { thinking: { type: "adaptive" }, effort: "high" } });
-    expect(sonnet.options("off")).toEqual({ anthropic: { thinking: { type: "disabled" } } });
+  it("Anthropic: summarized adaptive thinking with an effort", async () => {
+    for (const id of ["anthropic/claude-sonnet-5-5", "anthropic/claude-haiku-5-5"]) {
+      const model = await find(id);
+      expect(model.options("medium")).toEqual({
+        anthropic: { thinking: { type: "adaptive", display: "summarized" }, effort: "medium" },
+      });
+      expect(model.sendReasoning).toBe(true);
+    }
+  });
+
+  it("Anthropic off: Sonnet 5.5 can't disable thinking, so it takes between_tools; Haiku 5.5 disables it", async () => {
+    // Exact objects: between_tools takes no other field (display or effort is a 400).
+    expect((await find("anthropic/claude-sonnet-5-5")).options("off")).toEqual({
+      anthropic: { thinking: { type: "between_tools" } },
+    });
+    expect((await find("anthropic/claude-haiku-5-5")).options("off")).toEqual({
+      anthropic: { thinking: { type: "disabled" } },
+    });
   });
 
   it("Workers AI Gemma: no reasoning settings", async () => {

@@ -19,7 +19,7 @@ describe("resolveDraftModel", () => {
     userMeta.current = { aiGateway: gateway };
     const { model, providerOptions } = await resolveDraftModel(env, { userId: "user_1", model: "openai/gpt-6-luna", effort: "low" });
     expect(model).toBeDefined();
-    expect(providerOptions).toEqual({ openai: { reasoningEffort: "low" } });
+    expect(providerOptions).toEqual({ openai: { reasoningEffort: "low", reasoningSummary: "auto" } });
   });
 
   it("fails with a gateway-not-connected error when the gateway is gone", async () => {

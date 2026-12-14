@@ -42,6 +42,8 @@ export type ToolPart = ToolUIPart | DynamicToolUIPart;
 export type ToolHeaderProps = {
   title?: string;
   className?: string;
+  /** Set for a call closed by Stop: it reads "Stopped …", not as a failure. */
+  stopped?: boolean;
 } & (
   | { type: ToolUIPart["type"]; state: ToolUIPart["state"]; toolName?: never }
   | {
@@ -80,8 +82,10 @@ export const getStatusBadge = (status: ToolPart["state"]) => (
 
 const getTraceLine = (
   state: ToolPart["state"],
-  name: string
+  name: string,
+  stopped = false
 ): { status?: "running" | "error" | "pending"; title: string } => {
+  if (stopped) return { title: `Stopped ${name}` };
   switch (state) {
     case "input-streaming":
     case "input-available":
@@ -104,10 +108,11 @@ export const ToolHeader = ({
   type,
   state,
   toolName,
+  stopped,
 }: ToolHeaderProps) => {
   const derivedName =
     type === "dynamic-tool" ? toolName : type.split("-").slice(1).join("-");
-  const line = getTraceLine(state, title ?? derivedName);
+  const line = getTraceLine(state, title ?? derivedName, stopped);
 
   return (
     <TraceCollapsibleTrigger className={className}>

@@ -91,11 +91,17 @@ chat.post("/chat", async (c) => {
   const owner = userId;
   const saveTo = chatId;
   let chatTitled: boolean | undefined;
+  // This request's number for the chat: only the newest request's save counts.
+  let saveSeq = 0;
   if (saveTo) {
     const claim = await claimChat(c.env.DB, saveTo, owner);
     if (!claim.owned) return c.json({ error: "Chat not found" }, 404);
     chatTitled = claim.titled;
+    saveSeq = claim.seq;
   }
+  // Fires when the client stops the reply or goes away (`enable_request_signal`).
+  // Generation stops with it, and the reply is saved as far as it got.
+  const abortSignal = c.req.raw.signal;
 
   // Bound once the UI stream exists; MCP tools only ask for confirmation
   // while that stream is being consumed (design §6).
@@ -142,6 +148,18 @@ chat.post("/chat", async (c) => {
     ? undefined
     : Object.keys(allTools).filter((name) => name !== CONNECT_ISSUE_TRACKER);
 
+  // MCP sessions and the trace are closed once, whether the answer ends or is aborted.
+  let cleanedUp: Promise<unknown> | undefined;
+  const cleanup = () => (cleanedUp ??= Promise.all([closeMcp(), flushTelemetry()]));
+
+  // Stopped while the tools were loading: nothing reached the model, so the
+  // conversation is saved as the user left it.
+  if (abortSignal.aborted) {
+    c.executionCtx.waitUntil(cleanup());
+    if (saveTo) await saveChat(c.env.DB, saveTo, { messages, title: fallbackTitle(messages), seq: saveSeq });
+    return new Response(null, { status: 499 });
+  }
+
   const baseModel = config.create();
   // Each call gets its own guardrail instance: the middleware tracks which
   // messages it has already checked.
@@ -168,6 +186,7 @@ chat.post("/chat", async (c) => {
     messages: modelMessages,
     providerOptions: config.options(effort),
     headers,
+    abortSignal,
     ...(supportsTools && {
       tools: allTools,
       ...(activeTools && { activeTools }),
@@ -185,7 +204,10 @@ chat.post("/chat", async (c) => {
       includeRuntimeContext: { sessionId: true, userId: true, promptVersion: true, model: true, effort: true },
     },
     onEnd() {
-      c.executionCtx.waitUntil(Promise.all([closeMcp(), flushTelemetry()]));
+      c.executionCtx.waitUntil(cleanup());
+    },
+    onAbort() {
+      c.executionCtx.waitUntil(cleanup());
     },
   });
 
@@ -204,8 +226,17 @@ chat.post("/chat", async (c) => {
     // and metadata included, under the message id the client keeps.
     originalMessages: messages,
     onError: onModelError,
-    onEnd: async ({ messages: conversation, responseMessage }) => {
+    onEnd: async ({ messages: endMessages, responseMessage, isAborted }) => {
       if (!saveTo) return;
+      // Stopped before the model showed anything: the reply is just a shell
+      // (step and data parts), so the conversation ends at the user's message.
+      // Stopped mid tool call: the call never got a result, and a call without
+      // one makes the provider refuse the next turn, so it's closed as stopped.
+      const conversation = !isAborted
+        ? endMessages
+        : hasVisibleOutput(responseMessage)
+          ? endMessages.map((m) => (m.id === responseMessage.id ? closeUnfinishedToolCalls(m) : m))
+          : endMessages.filter((m) => m.id !== responseMessage.id);
       const followups = responseMessage.parts.find((p) => p.type === "data-followups") as
         | { data: { title?: string } }
         | undefined;
@@ -213,6 +244,7 @@ chat.post("/chat", async (c) => {
         await saveChat(c.env.DB, saveTo, {
           messages: conversation,
           title: followups?.data.title ?? fallbackTitle(conversation),
+          seq: saveSeq,
         });
       } catch (error) {
         console.error("Saving the chat failed:", error);
@@ -237,11 +269,19 @@ chat.post("/chat", async (c) => {
       // exchange) to the same assistant message, then finish it.
       // Includes the result of a call approved before this request, which runs
       // ahead of the first step (`response.messages` covers the last step only).
-      const answer = await result.responseMessages;
-      const calls: ModelCall[] = (await result.steps).map((step) => ({
-        usage: step.usage,
-        headers: step.response.headers,
-      }));
+      // Stopped mid-answer: these reject, and there's nothing to add. The
+      // partial reply has no usage (the cut-off step never reports it; the
+      // gateway logs still do) and gets no follow-ups (design D4).
+      let answer: Awaited<typeof result.responseMessages>;
+      let calls: ModelCall[];
+      try {
+        answer = await result.responseMessages;
+        calls = (await result.steps).map((step) => ({ usage: step.usage, headers: step.response.headers }));
+      } catch (error) {
+        if (abortSignal.aborted) return;
+        throw error;
+      }
+      if (abortSignal.aborted) return;
       // Usage covers every model call behind the message, so it matches the
       // gateway's logs. A continuation after a confirmation adds to the
       // paused half's usage rather than replacing it.
@@ -269,8 +309,10 @@ chat.post("/chat", async (c) => {
         messages: [...modelMessages, ...answer],
         withTitle,
         headers,
+        abortSignal,
         onCall: (call) => calls.push(call),
       });
+      if (abortSignal.aborted) return;
       if (followups) writer.write({ type: "data-followups", data: followups });
       sendUsage();
       writer.write({ type: "finish" });
@@ -279,13 +321,40 @@ chat.post("/chat", async (c) => {
 
   return createUIMessageStreamResponse({
     stream,
-    // Keep the stream running to the end when the client goes away, so the
-    // conversation is still saved.
+    // Keep consuming the stream after the client goes away, so onEnd still
+    // runs and saves the reply. The request signal has already aborted
+    // generation by then, so what's saved is the reply as far as it got.
     consumeSseStream: ({ stream }) => c.executionCtx.waitUntil(consumeStream({ stream })),
   });
 });
 
 /** The last message is an assistant message with a tool call the user has answered (approved or declined), still to run. */
+/** Whether a reply holds anything the user saw: text, reasoning or a tool call. */
+function hasVisibleOutput(message: UIMessage): boolean {
+  return message.parts.some(
+    (part) =>
+      (part.type === "text" && part.text.length > 0) ||
+      part.type === "reasoning" ||
+      part.type.startsWith("tool-") ||
+      part.type === "dynamic-tool"
+  );
+}
+
+export const STOPPED_TOOL_ERROR = "Stopped by the user.";
+
+/** Ends tool calls that were still waiting for input or output as stopped (frontend `lib/stop.ts` does the same). */
+export function closeUnfinishedToolCalls<M extends UIMessage>(message: M): M {
+  return {
+    ...message,
+    parts: message.parts.map((part) => {
+      if (!(part.type.startsWith("tool-") || part.type === "dynamic-tool")) return part;
+      const tool = part as { state: string; input?: unknown };
+      if (tool.state !== "input-streaming" && tool.state !== "input-available") return part;
+      return { ...part, state: "output-error", input: tool.input ?? {}, errorText: STOPPED_TOOL_ERROR };
+    }),
+  };
+}
+
 function awaitsToolRun(messages: UIMessage[]): boolean {
   const last = messages.at(-1);
   return (

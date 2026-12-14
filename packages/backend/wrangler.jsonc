@@ -3,7 +3,9 @@
   "name": "chatbot",
   "main": "src/index.ts",
   "compatibility_date": "2026-07-21",
-  "compatibility_flags": ["nodejs_compat"],
+  // enable_request_signal: request.signal fires when the client disconnects
+  // (default only from 2026-11-17), so Stop aborts the model call.
+  "compatibility_flags": ["nodejs_compat", "enable_request_signal"],
 
   // Workers Custom Domain: wrangler deploy creates the DNS record and a per-host
   // certificate (covers this 2-level subdomain; no Advanced Certificate Manager needed).
