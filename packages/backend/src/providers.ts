@@ -2,6 +2,7 @@ import type { LanguageModel, streamText } from "ai";
 import { createOllama } from "ollama-ai-provider-v2";
 import { gatewayModel } from "./ai/gateway";
 import { modelName, resolveAISettings } from "./ai/settings";
+import type { RecordLog } from "./logging";
 import { discoverOllama, ollamaHostFor, type OllamaModel } from "./ai/ollama";
 import type { AISettings } from "./ai/settings";
 import type { Effort } from "./ai/types";
@@ -161,14 +162,14 @@ function ollamaResolved(host: string, model: OllamaModel): ResolvedModel {
 }
 
 /** Everything the user can chat with: the gateway catalog (plus their saved model) and their Ollama models. */
-export async function listModels(env: AppEnv["Bindings"], settings: AISettings): Promise<ResolvedModel[]> {
+export async function listModels(env: AppEnv["Bindings"], settings: AISettings, log?: RecordLog): Promise<ResolvedModel[]> {
   const models: ResolvedModel[] = [];
   if (settings.gateway) {
     for (const [id, entry] of Object.entries(catalog)) models.push(gatewayResolved(settings, id, entry));
     if (settings.model && !Object.hasOwn(catalog, settings.model)) models.push(gatewayResolved(settings, settings.model));
   }
   const host = ollamaHostFor(settings, env);
-  if (host) models.push(...(await discoverOllama(host)).map((m) => ollamaResolved(host, m)));
+  if (host) models.push(...(await discoverOllama(host, { log })).map((m) => ollamaResolved(host, m)));
   return models;
 }
 
@@ -206,9 +207,9 @@ export function resolveEffort(
 }
 
 /** The user's settings, their available models and the id a request without `model` uses. */
-export async function loadUserModels(env: AppEnv["Bindings"], userId: string) {
+export async function loadUserModels(env: AppEnv["Bindings"], userId: string, log?: RecordLog) {
   const settings = await resolveAISettings(env, userId);
-  const models = await listModels(env, settings);
+  const models = await listModels(env, settings, log);
   const preferred = defaultModelId(settings, models);
   // An Ollama-only user has no gateway, so the Workers AI fallback isn't available to them.
   const defaultModel = models.some((m) => m.id === preferred) ? preferred : (models[0]?.id ?? null);

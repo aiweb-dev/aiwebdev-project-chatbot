@@ -52,6 +52,8 @@ export function endWithUserTurn(messages: ModelMessage[]): ModelMessage[] {
     : [...messages, { role: "user", content: "Now give the follow-up prompts." }];
 }
 
+type GenerateTextArgs = Parameters<typeof generateText>[0];
+
 export async function generateFollowups({
   model,
   messages,
@@ -59,6 +61,9 @@ export async function generateFollowups({
   headers,
   abortSignal,
   onCall,
+  runtimeContext,
+  telemetry,
+  onError,
 }: {
   model: LanguageModel;
   /** The conversation so far, including the answer that just finished. */
@@ -69,6 +74,11 @@ export async function generateFollowups({
   abortSignal?: AbortSignal;
   /** Reports the call's usage, even when its output is then dropped. */
   onCall?: (call: ModelCall) => void;
+  /** The turn's telemetry context, so this call's spans join the answer's session. */
+  runtimeContext?: GenerateTextArgs["runtimeContext"];
+  telemetry?: GenerateTextArgs["telemetry"];
+  /** Told why the call or its output failed; the answer stands either way. */
+  onError?: (error: unknown) => void;
 }): Promise<Followups | null> {
   try {
     const { output } = await generateText({
@@ -82,12 +92,14 @@ export async function generateFollowups({
       output: Output.object({ schema: followupsSchema(withTitle), name: "followups" }),
       headers,
       abortSignal,
+      ...(runtimeContext && { runtimeContext }),
+      ...(telemetry && { telemetry }),
       onStepEnd: (step) => onCall?.({ usage: step.usage, headers: step.response.headers }),
     });
     return parseFollowups(output, withTitle);
   } catch (error) {
     // Malformed or refused output is dropped silently: the answer stands on its own.
-    console.warn("Follow-up generation failed:", error);
+    onError?.(error);
     return null;
   }
 }

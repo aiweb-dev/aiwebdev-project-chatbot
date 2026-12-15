@@ -50,6 +50,17 @@ function stubTracker(token: (grant: URLSearchParams) => Response | Promise<Respo
   return { fetchMock, tokenCalls };
 }
 
+/** A stand-in for the request's record that keeps what was set and warned. */
+function fakeLog() {
+  const fields: Record<string, unknown> = {};
+  const warnings: { message: string; context: unknown }[] = [];
+  const log = {
+    set: (f: Record<string, unknown>) => void Object.assign(fields, f),
+    warn: (message: string, context?: unknown) => void warnings.push({ message, context }),
+  };
+  return { log, fields, warnings };
+}
+
 let db: ReturnType<typeof fakeD1>;
 let env: AppEnv["Bindings"];
 
@@ -89,11 +100,16 @@ describe("issue-tracker token store", () => {
   });
 
   it("drops a row sealed with an earlier key, so the user is offered to connect again", async () => {
-    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { log, warnings } = fakeLog();
     await connect("alice", "access-1", "refresh-1", HOUR);
     env.TOKEN_ENCRYPTION_KEY = btoa(String.fromCharCode(...new Uint8Array(32).fill(9)));
-    expect(await accessTokenFor(env, "alice", RESOURCE, () => 0)).toBeNull();
+    expect(await accessTokenFor(env, "alice", RESOURCE, () => 0, log)).toBeNull();
     expect(await isConnected(env.DB, "alice")).toBe(false);
+    expect(warnings).toEqual([
+      { message: "Dropped issue-tracker tokens", context: { issueTracker: { tokens: "dropped", reason: "undecryptable" } } },
+    ]);
+    expect(warn).not.toHaveBeenCalled();
   });
 
   it("fails without deleting anything when the key is missing", async () => {
@@ -140,16 +156,20 @@ describe("access tokens with refresh on expiry", () => {
 
   it("keeps the refresh token when the server doesn't rotate it", async () => {
     stubTracker(() => Response.json({ access_token: "access-2", expires_in: 3600 }));
+    const { log, fields } = fakeLog();
     await connect("alice", "access-1", "refresh-1", HOUR);
-    await accessTokenFor(env, "alice", RESOURCE, () => HOUR + 1);
+    await accessTokenFor(env, "alice", RESOURCE, () => HOUR + 1, log);
     expect((await loadTokens(env, "alice"))?.refreshToken).toBe("refresh-1");
+    expect(fields).toEqual({ issueTracker: { tokens: "refreshed" } });
   });
 
   it("disconnects the user when the refresh token is refused, so they're offered to connect", async () => {
     stubTracker(() => Response.json({ error: "invalid_grant" }, { status: 400 }));
+    const { log, warnings } = fakeLog();
     await connect("alice", "access-1", "refresh-1", HOUR);
-    expect(await accessTokenFor(env, "alice", RESOURCE, () => HOUR + 1)).toBeNull();
+    expect(await accessTokenFor(env, "alice", RESOURCE, () => HOUR + 1, log)).toBeNull();
     expect(await isConnected(env.DB, "alice")).toBe(false);
+    expect(warnings[0].context).toEqual({ issueTracker: { tokens: "dropped", reason: "refresh refused" } });
   });
 
   it("uses another request's refresh when the refresh token was rotated meanwhile", async () => {

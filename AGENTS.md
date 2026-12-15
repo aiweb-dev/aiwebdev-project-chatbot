@@ -124,10 +124,12 @@ A Cloudflare Workflow (`BugReportWorkflow`, binding `BUG_REPORT`) turns a pasted
 
 **Steps:**
 1. `redact`: deterministic secret masking (`redact.ts`), no model call.
-2. `draft`: structured output to `BugDraft`, on the model and effort of the conversation that started the run, through the starter's own gateway or Ollama host (resolved inside the step; a missing gateway fails it with a "not connected" error). Off-schema output throws, so the step retries.
+2. `draft`: structured output to `BugDraft`, on the model and effort of the conversation that started the run, through the starter's own gateway or Ollama host (resolved inside the step; a missing gateway fails it with a "not connected" error). Off-schema output throws, so the step retries. The call is traced to Langfuse like a chat call: the step runs `initTelemetry(env)` (the workflow is its own entrypoint), uses the starter's user id and `chatId` as session (so the draft appears in the originating chat's session), and awaits `flushTelemetry()` inside the step, since work outside a step re-runs on replay. Export errors are swallowed and never fail the step.
 3. `dedupe`: `search_issues` keyword search, ranked by title overlap.
 4. `waitForEvent("bug-approval")`: up to `BUG_REPORT_APPROVAL_TIMEOUT` (default 24 h).
 5. `file`: `create_issue` with `external_id` = instance id, so a retry returns the same issue.
+
+**Records:** each step attempt writes one log record (`loggedStep` in `bug-report.ts`) with the instance id, step, attempt, outcome, duration, the starter's user id and the originating chat id; a failed attempt carries a capped error message, so a retried step has one record per attempt. It is written in a `finally` inside the step, so a replay doesn't repeat it. Records never hold the pasted log, the redacted log, the note or the draft (see Logging).
 
 **Outcomes** are the run's `output`: `filed`, `rejected`, `expired` or `not-permitted`. A role refusal throws `NonRetryableError`; keep its default name, because a custom name makes it retry.
 
@@ -154,9 +156,28 @@ Three-tier runtime safety via AI SDK Language Model Middleware. Wraps the model 
 
 Selected via `GUARDRAIL_TIER` env var. Streaming uses sentence-level buffering — accumulates text until a sentence boundary, classifies, then releases or halts.
 
+### Logging (`logging.ts`, `middleware.ts`)
+
+One structured record (an [evlog](https://www.evlog.dev) wide event) per `/api/*` and `/oauth/*` request, written to the Worker console as single-line JSON, where Workers Logs indexes its fields (e.g. filter by `chat.id`).
+- `requestLogging()` is registered first in `registerMiddleware`, so a 401 still gets its record. For a streamed answer the record is written when the stream ends. `app.onError` answers like Hono's default but prints nothing; the record carries the error (`c.error`).
+- Format and redaction come from `ENVIRONMENT` through `loggerOptions(env)`, never `NODE_ENV`: pretty and unredacted only under `development`. Production redacts emails, bearer tokens, JWTs, vendor API keys, secret-looking key names and Cloudflare tokens, and `authorization`/`cookie`/`token` fields. Redaction is the second line of defense: the first is never putting a secret on the record.
+- Code adds fields through the request's logger, `c.get("log")` (`log.set({...})`). The logger is passed explicitly to deeper modules, not read through `useLogger()`, because guardrail and follow-up code runs from stream callbacks after the handler returned.
+- `errorMessage()` caps error text. Records hold ids, names, counts and short error messages: never message text, prompts, model output, tool inputs or results (those stay in Langfuse), and never a token or header value.
+- `evlog/ai` is not used: Langfuse keeps the per-call traces and `usage.ts` stays the source of cost.
+- A failure inside the logger never changes the response.
+- Fields (all ids, names, counts and short messages):
+  - `user.id`, `auth.{ok,reason}` (`auth/clerk.ts`).
+  - `chat.{id,model,effort,saved,aborted}`: `saved` is `true`, `"superseded"` (a newer request saved first) or `false` with `saveError`, which also makes the record level `error`. `chat.id` is the Langfuse session id.
+  - `mcp.{loaded,skipped,skippedTools}`: `loadMcpTools` returns per-server outcomes (reasons `timeout`, `error`, `no credential`); `raw-loader.ts` reports tools skipped for invalid definitions.
+  - `usage`: the same values as `metadata.usage` (cost `null` when the model has no price), plus `calls` and `gatewayCacheHits`.
+  - `guardrail.{tier,blocked,categories,moderation}`: categories appear only here, never in the reply; a skipped or fail-open moderation check is noted (warn on failure).
+  - `issueTracker.{tokens,reason}`: refreshed or dropped (`undecryptable`, `refresh refused`, `expired without a refresh token`), through the credential context's optional `log`.
+  - `ollama.discoveryError`, `connections` (status failures) and `followups.error` (a failed follow-up call, as a warning).
+- The only `console.*` left in the backend are skills discovery (module load, no request) and `requestLogging`'s last resort when the logger itself fails.
+
 ### Telemetry (`telemetry.ts`)
 
-OpenTelemetry → Langfuse via custom `LangfuseFetchExporter` (Workers-compatible `fetch()` instead of Node `http`). Uses `@ai-sdk/otel` for automatic `gen_ai.*` span instrumentation. `SimpleSpanProcessor` (not Batch) because Workers are short-lived. Flush happens in each route's `streamText({ onEnd })` callback via `waitUntil`.
+OpenTelemetry → Langfuse via a small custom `LangfuseFetchExporter` (OTLP/JSON over `fetch()`). Uses `@ai-sdk/otel` for automatic `gen_ai.*` span instrumentation. `SimpleSpanProcessor` (not Batch) because Workers are short-lived. Flush happens via `waitUntil` twice per chat message: in `streamText({ onEnd })` (the answer's spans, early) and again in the outer message stream's `onEnd`, after the follow-up call and the save, because the follow-up call ends later. The chat route builds one `runtimeContext` and `telemetry` per turn and passes the same objects to `streamText` and `generateFollowups`, so both calls share session, user, model, effort and function id.
 
 Langfuse **sessions** and **users** are supported via `enrichSpan` + `runtimeContext`. The chat route passes the `chatId` (from `useChat`) as `langfuse.session.id`, the Clerk `userId` as `langfuse.user.id`, and the model id and effort (`chat.model`, `chat.effort`) on every span.
 

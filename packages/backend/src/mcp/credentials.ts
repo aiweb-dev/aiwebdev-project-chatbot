@@ -1,4 +1,5 @@
 import type { AppEnv } from "../types";
+import type { RecordLog } from "../logging";
 
 export interface CredentialContext {
   env: AppEnv["Bindings"];
@@ -6,6 +7,8 @@ export interface CredentialContext {
   userId: string;
   /** True under `wrangler dev` (request host is localhost). */
   local: boolean;
+  /** The request's record, when there is one: credential sources note refreshes and drops on it. */
+  log?: RecordLog;
 }
 
 /**

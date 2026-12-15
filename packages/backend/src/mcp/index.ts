@@ -1,12 +1,15 @@
 import type { ToolSet } from "ai";
 import type { AppEnv } from "../types";
-import type { McpConnection, McpHooks, McpServerConfig, McpToolLoader } from "./types";
+import type { McpConnection, McpHooks, McpServerConfig, McpServerOutcome, McpToolLoader } from "./types";
+import { errorMessage } from "../logging";
 import type { CredentialContext } from "./credentials";
 import { getMcpServers } from "./config";
 import { aiSdkLoader } from "./ai-sdk-loader";
 import { rawLoader } from "./raw-loader";
 
 const CONNECT_TIMEOUT_MS = 5000;
+
+class ConnectTimeout extends Error {}
 
 function withTimeout<T>(promise: Promise<T>, label: string): Promise<T> {
   return Promise.race([
@@ -15,7 +18,7 @@ function withTimeout<T>(promise: Promise<T>, label: string): Promise<T> {
       setTimeout(
         () =>
           reject(
-            new Error(
+            new ConnectTimeout(
               `${label}: connect timed out after ${CONNECT_TIMEOUT_MS}ms`
             )
           ),
@@ -40,7 +43,7 @@ export async function loadMcpTools(
   env: AppEnv["Bindings"],
   ctx: Omit<CredentialContext, "env">,
   hooks?: McpHooks
-): Promise<{ tools: ToolSet; close: () => Promise<void> }> {
+): Promise<{ tools: ToolSet; close: () => Promise<void>; outcomes: McpServerOutcome[] }> {
   const loader: McpToolLoader =
     env.MCP_IMPL === "ai-sdk" ? aiSdkLoader : rawLoader;
   const enabled = getMcpServers(env).filter((server) => server.enabled);
@@ -59,18 +62,30 @@ export async function loadMcpTools(
 
   const tools: ToolSet = {};
   const connections: McpConnection[] = [];
+  const outcomes: McpServerOutcome[] = [];
 
   results.forEach((result, i) => {
     const server = enabled[i];
     if (result.status === "rejected") {
-      console.error(
-        `MCP server "${server.name}" unavailable:`,
-        result.reason
-      );
+      outcomes.push({
+        name: server.name,
+        status: "skipped",
+        reason: result.reason instanceof ConnectTimeout ? "timeout" : "error",
+        error: errorMessage(result.reason),
+      });
       return;
     }
-    if (!result.value) return;
+    if (!result.value) {
+      outcomes.push({ name: server.name, status: "skipped", reason: "no credential" });
+      return;
+    }
     connections.push(result.value);
+    outcomes.push({
+      name: server.name,
+      status: "loaded",
+      tools: Object.keys(result.value.tools).length,
+      ...(result.value.skippedTools?.length && { skippedTools: result.value.skippedTools }),
+    });
     for (const [name, remoteTool] of Object.entries(result.value.tools)) {
       tools[`${server.name}_${name}`] = remoteTool;
     }
@@ -78,6 +93,7 @@ export async function loadMcpTools(
 
   return {
     tools,
+    outcomes,
     close: async () => {
       await Promise.allSettled(connections.map((c) => c.close()));
     },

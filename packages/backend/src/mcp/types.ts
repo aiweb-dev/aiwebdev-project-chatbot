@@ -17,6 +17,8 @@ export interface McpServerConfig {
 
 export interface McpConnection {
   tools: ToolSet;
+  /** Tools the server offered that were left out, e.g. an invalid definition. */
+  skippedTools?: { name: string; reason: string }[];
   close: () => Promise<void>;
 }
 
@@ -34,3 +36,8 @@ export interface McpHooks {
 
 /** Connects to ONE server and returns its (un-namespaced) tools. */
 export type McpToolLoader = (server: McpServerConfig, hooks?: McpHooks) => Promise<McpConnection>;
+
+/** What loading one server did, for the request's log record. */
+export type McpServerOutcome =
+  | { name: string; status: "loaded"; tools: number; skippedTools?: { name: string; reason: string }[] }
+  | { name: string; status: "skipped"; reason: "timeout" | "error" | "no credential"; error?: string };

@@ -11,11 +11,28 @@ vi.mock("@clerk/backend", () => ({
     users: { getUser: async () => ({ publicMetadata: userMeta.public, privateMetadata: userMeta.private }) },
   }),
 }));
+// Order of save and flush calls, and what each follow-up call was given.
+const order = vi.hoisted(() => [] as string[]);
+const followupArgs = vi.hoisted(() => [] as { runtimeContext?: unknown; telemetry?: unknown }[]);
+vi.mock("../telemetry", () => ({ flushTelemetry: async () => void order.push("flush") }));
+vi.mock("../structured/followups", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../structured/followups")>();
+  return {
+    ...actual,
+    generateFollowups: (args: Parameters<typeof actual.generateFollowups>[0]) => {
+      followupArgs.push({ runtimeContext: args.runtimeContext, telemetry: args.telemetry });
+      return actual.generateFollowups(args);
+    },
+  };
+});
 const saved = vi.hoisted(() => [] as unknown[]);
+const saveBehavior = vi.hoisted(() => ({ fail: false }));
 const saveCalls = vi.hoisted(() => [] as { messages: { role: string; parts: { type: string; text?: string }[] }[]; seq: number }[]);
 vi.mock("../chats/store", () => ({
   claimChat: async () => ({ owned: true, titled: true, seq: 7 }),
   saveChat: async (_db: unknown, _id: string, call: { messages: never[]; seq: number }) => {
+    if (saveBehavior.fail) throw new Error("D1 unavailable");
+    order.push("save");
     saved.push(JSON.stringify(call.messages));
     saveCalls.push(call);
     return true;
@@ -25,11 +42,11 @@ vi.mock("../chats/store", () => ({
   listChats: async () => [],
 }));
 // `mcpLoad.gate`, when set, holds tool loading open (to abort while it runs).
-const mcpLoad = vi.hoisted(() => ({ gate: null as Promise<void> | null, closed: 0 }));
+const mcpLoad = vi.hoisted(() => ({ gate: null as Promise<void> | null, closed: 0, outcomes: [] as unknown[] }));
 vi.mock("../mcp", () => ({
   loadMcpTools: async () => {
     await mcpLoad.gate;
-    return { tools: {}, close: async () => void mcpLoad.closed++ };
+    return { tools: {}, outcomes: mcpLoad.outcomes, close: async () => void mcpLoad.closed++ };
   },
 }));
 const makeTool = vi.hoisted(() => async () => {
@@ -52,6 +69,7 @@ vi.mock("../skills", async () => ({ loadSkill: await makeTool(), buildSkillsProm
 vi.mock("../oauth/tokens", () => ({ isConnected: async () => true }));
 
 const { default: chatRoutes } = await import("./chat");
+const { requestLogging } = await import("../logging");
 const { default: modelsRoutes } = await import("./models");
 const { clearAISettingsCache } = await import("../ai/settings");
 const { clearOllamaCache } = await import("../ai/ollama");
@@ -86,8 +104,12 @@ beforeEach(() => {
   userMeta.private = {};
   saved.length = 0;
   saveCalls.length = 0;
+  order.length = 0;
+  saveBehavior.fail = false;
+  followupArgs.length = 0;
   mcpLoad.gate = null;
   mcpLoad.closed = 0;
+  mcpLoad.outcomes = [];
 });
 afterEach(() => vi.unstubAllGlobals());
 
@@ -345,5 +367,101 @@ describe("stopping a reply (design D4)", () => {
     await (await post({ id: "chat-done", messages: [userMessage] })).text();
     await until(() => saveCalls.length === 1);
     expect(saveCalls[0].seq).toBe(7);
+  });
+
+  it("gives the follow-up call the turn's telemetry context and flushes after the save", async () => {
+    userMeta.private = { aiGateway: gateway };
+    vi.stubGlobal("fetch", async () =>
+      sse(
+        { id: "c1", object: "chat.completion.chunk", choices: [{ index: 0, delta: { role: "assistant", content: "Done." } }] },
+        { id: "c1", object: "chat.completion.chunk", choices: [{ index: 0, delta: {}, finish_reason: "stop" }] }
+      )
+    );
+    await (await post({ id: "chat-ctx", messages: [userMessage] })).text();
+    await until(() => order.includes("save"));
+    expect(followupArgs).toHaveLength(1);
+    expect(followupArgs[0].runtimeContext).toMatchObject({
+      sessionId: "chat-ctx",
+      userId: "user_1",
+      model: "@cf/google/gemma-4-26b-a4b-it",
+    });
+    expect(followupArgs[0].telemetry).toMatchObject({ functionId: "workers-ai-chat" });
+    // The answer's own flush comes first; the message's flush follows the save.
+    await until(() => order.lastIndexOf("flush") > order.indexOf("save"));
+    expect(order.lastIndexOf("flush")).toBeGreaterThan(order.indexOf("save"));
+  });
+});
+
+describe("the request's record", () => {
+  const loggedApp = new Hono<AppEnv>();
+  loggedApp.use("*", requestLogging());
+  loggedApp.use("*", async (c, next) => (c.set("userId", "user_1"), next()));
+  loggedApp.route("/api", chatRoutes);
+  const logged = (body: object) =>
+    loggedApp.request("/api/chat", { method: "POST", body: JSON.stringify(body) }, env, executionCtx);
+
+  let lines: string[];
+  beforeEach(() => {
+    lines = [];
+    for (const level of ["log", "info", "warn", "error"] as const) {
+      vi.spyOn(console, level).mockImplementation((line: unknown) => void lines.push(String(line)));
+    }
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  const answer = () =>
+    vi.stubGlobal("fetch", async () =>
+      sse(
+        { id: "c1", object: "chat.completion.chunk", choices: [{ index: 0, delta: { role: "assistant", content: "The secret answer." } }] },
+        { id: "c1", object: "chat.completion.chunk", choices: [{ index: 0, delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 30, completion_tokens: 20, total_tokens: 50 } }
+      )
+    );
+  const record = async () => {
+    await until(() => lines.some((l) => l.startsWith("{")));
+    const found = lines.filter((l) => l.startsWith("{")).map((l) => JSON.parse(l));
+    expect(found).toHaveLength(1);
+    return found[0];
+  };
+
+  it("carries the chat, MCP outcomes and a usage equal to the saved message's (null cost when unpriced)", async () => {
+    userMeta.private = { aiGateway: gateway };
+    mcpLoad.outcomes = [
+      { name: "cf-docs", status: "loaded", tools: 2 },
+      { name: "deepwiki", status: "skipped", reason: "timeout", error: "deepwiki: connect timed out after 5000ms" },
+    ];
+    answer();
+    await (await logged({ id: "chat-rec", messages: [{ ...userMessage, parts: [{ type: "text", text: "my private question" }] }] })).text();
+    const rec = await record();
+
+    expect(rec.chat).toMatchObject({ id: "chat-rec", model: "@cf/google/gemma-4-26b-a4b-it", saved: true });
+    expect(rec.mcp.loaded).toEqual(["cf-docs"]);
+    expect(rec.mcp.skipped).toEqual([expect.objectContaining({ name: "deepwiki", reason: "timeout" })]);
+    expect(rec.user).toBeUndefined(); // set by requireUser, not registered in this app
+
+    const savedReply = saveCalls[0].messages.at(-1) as unknown as { metadata: { usage: Record<string, unknown> } };
+    expect(rec.usage).toMatchObject(savedReply.metadata.usage);
+    expect(rec.usage.cost).toBeNull();
+    expect(rec.usage.inputTokens).toBeGreaterThan(0);
+  });
+
+  it("never holds the question or the answer", async () => {
+    userMeta.private = { aiGateway: gateway };
+    answer();
+    await (await logged({ id: "chat-priv", messages: [{ ...userMessage, parts: [{ type: "text", text: "my private question" }] }] })).text();
+    await record();
+    const all = lines.join("\n");
+    expect(all).not.toContain("my private question");
+    expect(all).not.toContain("The secret answer.");
+    expect(all).not.toContain(TOKEN);
+  });
+
+  it("marks a failed save as an error on the record", async () => {
+    userMeta.private = { aiGateway: gateway };
+    saveBehavior.fail = true;
+    answer();
+    await (await logged({ id: "chat-fail", messages: [userMessage] })).text();
+    const rec = await record();
+    expect(rec.level).toBe("error");
+    expect(rec.chat).toMatchObject({ saved: false, saveError: "D1 unavailable" });
   });
 });

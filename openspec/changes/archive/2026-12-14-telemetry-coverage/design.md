@@ -62,3 +62,12 @@ The spike tries `BasicTracerProvider` + `LangfuseSpanProcessor({ exportMode: "im
 ## Migration Plan
 
 No data migration. Deploy normally; the change only adds spans and attributes. Rollback is a revert. Langfuse dashboards that filter on `functionId` will start counting follow-up and draft generations under the same function ids as the chat answers.
+
+## Spike result (2026-12-14, local only)
+
+`BasicTracerProvider` + `LangfuseSpanProcessor({ exportMode: "immediate" })` (`@langfuse/otel` 6.2.0), on a scratch worktree at HEAD (so without the follow-up/draft tracing from this change):
+- `tsc` clean; `pnpm build` (wrangler dry-run) bundles with the existing compatibility flags, none added. **Met.**
+- `wrangler dev` chat turn: the Worker answered, no export errors, and the answer's spans reached Langfuse (queried via the v2 observations API) with the same names (`invoke_agent ...`, `step 1`, `chat <model>`), session, user and token usage. `forceFlush` resolving in `waitUntil` was exercised only by the answer flush. **Met locally.**
+- Not checked: a deployed Worker (needs a Clerk-valid origin; `workers_dev`/previews are off), and the follow-up and draft traces (they need this change's code on top of the swap).
+
+Decision: keep `LangfuseFetchExporter`. The swap is viable but was not verified on a deployed Worker, and it would add `@langfuse/otel`. Revisit if the hand-written exporter becomes a maintenance burden.

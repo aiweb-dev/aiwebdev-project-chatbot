@@ -13,21 +13,22 @@ Pending exports SHALL be flushed after the response stream finishes, not when th
 - **WHEN** a reply finishes and the follow-up suggestion call completes
 - **THEN** Langfuse receives the follow-up call's generation, with its token usage, even though it ended after the answer's stream
 
-### Requirement: Function naming per model
-Each trace SHALL be named by the selected model's telemetry ID: `openai-chat` for `openai/gpt-6-luna` and `ollama-chat` for `ollama/gemma4:12b`.
-
-#### Scenario: OpenAI trace name
-- **WHEN** a request uses `openai/gpt-6-luna`
-- **THEN** the trace's function ID is `openai-chat`
-
 ## ADDED Requirements
 
 ### Requirement: Session and user attributes
-Every span SHALL carry `langfuse.session.id` set to the chat ID when one was accepted, and `langfuse.user.id` set to the authenticated user. Missing values SHALL leave the attribute off.
+Every span SHALL carry `langfuse.session.id` set to the chat ID when one was accepted, and `langfuse.user.id` set to the authenticated user's Clerk user id. Missing values SHALL leave the attribute off.
 
 #### Scenario: Request without a chat ID
 - **WHEN** a signed-in request arrives without a chat ID (for example, an eval)
 - **THEN** spans carry `langfuse.user.id` and have no `langfuse.session.id`
+
+#### Scenario: Anonymous request
+- **WHEN** a request arrives with no Clerk session or API key, locally or deployed
+- **THEN** it is refused with 401 before any model call, so no span is exported for it
+
+#### Scenario: API key request
+- **WHEN** the eval provider sends a request with the CI user's API key
+- **THEN** its spans carry the CI user's Clerk user id as `langfuse.user.id`
 
 #### Scenario: Conversation grouping
 - **WHEN** several messages are sent in one chat
@@ -58,5 +59,5 @@ The bug-report workflow's draft call SHALL be traced to Langfuse like a chat cal
 ## REMOVED Requirements
 
 ### Requirement: Sessions and users
-**Reason**: Its "Anonymous local request" scenario describes requests without a Cloudflare Access JWT; every route now requires Clerk sign-in, so there are no anonymous requests.
-**Migration**: Replaced by "Session and user attributes", which keeps the same attributes and the conversation-grouping scenario, and covers signed-in requests without a chat ID.
+**Reason**: Renamed to "Session and user attributes", with a scenario for signed-in requests that have no chat ID.
+**Migration**: Replaced by "Session and user attributes", which keeps the same attributes and scenarios and adds the signed-in request without a chat ID.

@@ -3,8 +3,16 @@ import { Hono } from "hono";
 import type { AppEnv } from "../types";
 import { requireUser, type Authenticator } from "./clerk";
 
-function app(authenticate: Authenticator) {
+/** A stand-in for the request's record that keeps what was set on it. */
+function fakeLog() {
+  const fields: Record<string, unknown> = {};
+  const log = { set: (f: Record<string, unknown>) => void Object.assign(fields, f) } as never;
+  return { log, fields };
+}
+
+function app(authenticate: Authenticator, log?: never) {
   const hono = new Hono<AppEnv>();
+  if (log) hono.use("*", async (c, next) => (c.set("log", log), next()));
   hono.use("*", requireUser(authenticate));
   hono.get("/api/me", (c) => c.json({ userId: c.get("userId") }));
   hono.get("/oauth/client-metadata.json", (c) => c.json({ public: true }));
@@ -13,23 +21,30 @@ function app(authenticate: Authenticator) {
 const env = {} as AppEnv["Bindings"];
 
 describe("requireUser", () => {
-  it("answers 401 auth_required without credentials", async () => {
-    const res = await app(async () => ({ userId: null })).request("/api/me", {}, env);
+  it("answers 401 auth_required without credentials, noting why on the record", async () => {
+    const { log, fields } = fakeLog();
+    const res = await app(async () => ({ userId: null }), log).request("/api/me", {}, env);
     expect(res.status).toBe(401);
+    expect(fields).toEqual({ auth: { ok: false, reason: "no valid session or API key" } });
     expect(await res.json()).toEqual({ error: "auth_required" });
   });
 
-  it("sets the user id for a valid session or API key", async () => {
-    const res = await app(async () => ({ userId: "user_alice" })).request("/api/me", {}, env);
+  it("sets the user id for a valid session or API key, and on the record", async () => {
+    const { log, fields } = fakeLog();
+    const res = await app(async () => ({ userId: "user_alice" }), log).request("/api/me", {}, env);
     expect(await res.json()).toEqual({ userId: "user_alice" });
+    expect(fields).toEqual({ user: { id: "user_alice" } });
   });
 
   it("refuses a revoked API key or a token for another party (the authenticator rejects)", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { log, fields } = fakeLog();
     const res = await app(async () => {
       throw new Error("token invalid");
-    }).request("/api/me", {}, env);
+    }, log).request("/api/me", {}, env);
     expect(res.status).toBe(401);
+    expect(fields).toEqual({ auth: { ok: false, reason: "token invalid" } });
+    expect(warn).not.toHaveBeenCalled();
     warn.mockRestore();
   });
 

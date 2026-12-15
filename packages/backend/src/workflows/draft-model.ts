@@ -23,5 +23,5 @@ export async function resolveDraftModel(
         : "Your AI Gateway is not connected, so the bug report can't be drafted. Reconnect it in your AI settings."
     );
   }
-  return { model: resolved.create(), providerOptions: resolved.options(effort) };
+  return { model: resolved.create(), providerOptions: resolved.options(effort), telemetryId: resolved.telemetryId };
 }

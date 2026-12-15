@@ -1,6 +1,7 @@
 import { createClerkClient } from "@clerk/backend";
 import type { MiddlewareHandler } from "hono";
 import type { AppEnv } from "../types";
+import { errorMessage } from "../logging";
 
 /** Public on purpose: the issue tracker fetches it without a login. */
 export const PUBLIC_PATHS = ["/oauth/client-metadata.json"];
@@ -50,15 +51,21 @@ export const authenticateWithClerk: Authenticator = async (request, env) => {
 export function requireUser(authenticate: Authenticator = authenticateWithClerk): MiddlewareHandler<AppEnv> {
   return async (c, next) => {
     if (PUBLIC_PATHS.includes(c.req.path)) return next();
+    const log = c.get("log");
     let result: AuthResult = { userId: null };
+    let failure: string | undefined;
     try {
       result = await authenticate(c.req.raw, c.env);
     } catch (error) {
-      console.warn("Clerk authentication failed:", error instanceof Error ? error.message : "unknown error");
+      failure = errorMessage(error);
     }
     if (result.headers?.get("location")) return new Response(null, { status: 307, headers: result.headers });
-    if (!result.userId) return c.json({ error: "auth_required" }, 401);
+    if (!result.userId) {
+      log?.set({ auth: { ok: false, reason: failure ?? "no valid session or API key" } });
+      return c.json({ error: "auth_required" }, 401);
+    }
     c.set("userId", result.userId);
+    log?.set({ user: { id: result.userId } });
     await next();
     // Cookies Clerk set while resolving a handshake.
     for (const cookie of result.headers?.getSetCookie() ?? []) c.res.headers.append("Set-Cookie", cookie);

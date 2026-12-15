@@ -1,5 +1,6 @@
 import type { AppEnv } from "../types";
 import type { CredentialSource } from "../mcp/credentials";
+import type { RecordLog } from "../logging";
 import { decrypt, encrypt } from "./crypto";
 import { discover, OAuthError, requestToken, type TokenSet } from "./client";
 
@@ -51,7 +52,7 @@ export async function saveTokens(
 }
 
 /** The owner's tokens, or null if they haven't connected. */
-export async function loadTokens(env: Bindings, owner: string): Promise<StoredTokens | null> {
+export async function loadTokens(env: Bindings, owner: string, log?: RecordLog): Promise<StoredTokens | null> {
   const row = await env.DB.prepare(
     "SELECT client_id, access_token_enc, refresh_token_enc, expires_at FROM issue_tracker_tokens WHERE user_id = ?"
   )
@@ -74,7 +75,7 @@ export async function loadTokens(env: Bindings, owner: string): Promise<StoredTo
   } catch (error) {
     // Sealed with another key (it was rotated) or for another owner: unusable,
     // so drop it and let the user connect again instead of failing every call.
-    console.warn(`Dropping undecryptable issue-tracker tokens for ${owner}:`, error);
+    log?.warn("Dropped issue-tracker tokens", { issueTracker: { tokens: "dropped", reason: "undecryptable" } });
     await deleteTokens(env.DB, owner, row.refresh_token_enc);
     return null;
   }
@@ -105,12 +106,14 @@ export async function accessTokenFor(
   env: Bindings,
   owner: string,
   resource: string,
-  now = Date.now
+  now = Date.now,
+  log?: RecordLog
 ): Promise<string | null> {
-  const stored = await loadTokens(env, owner);
+  const stored = await loadTokens(env, owner, log);
   if (!stored) return null;
   if (now() < stored.expiresAt - EXPIRY_MARGIN_MS) return stored.accessToken;
   if (!stored.refreshToken) {
+    log?.warn("Dropped issue-tracker tokens", { issueTracker: { tokens: "dropped", reason: "expired without a refresh token" } });
     await deleteTokens(env.DB, owner, null);
     return null;
   }
@@ -123,13 +126,18 @@ export async function accessTokenFor(
     );
     // Keep the old refresh token if the server didn't rotate it.
     await saveTokens(env, owner, stored.clientId, { ...fresh, refreshToken: fresh.refreshToken ?? stored.refreshToken }, now());
+    log?.set({ issueTracker: { tokens: "refreshed" } });
     return fresh.accessToken;
   } catch (error) {
     if (!(error instanceof OAuthError && error.code === "invalid_grant")) throw error;
     // A concurrent request (a chat turn and a workflow step) may have just
     // rotated the refresh token we used; then its result is good.
-    const current = await loadTokens(env, owner);
-    if (current && current.sealedRefreshToken !== stored.sealedRefreshToken) return current.accessToken;
+    const current = await loadTokens(env, owner, log);
+    if (current && current.sealedRefreshToken !== stored.sealedRefreshToken) {
+      log?.set({ issueTracker: { tokens: "refreshed", by: "concurrent request" } });
+      return current.accessToken;
+    }
+    log?.warn("Dropped issue-tracker tokens", { issueTracker: { tokens: "dropped", reason: "refresh refused" } });
     await deleteTokens(env.DB, owner, stored.sealedRefreshToken);
     return null;
   }
@@ -137,8 +145,8 @@ export async function accessTokenFor(
 
 /** Per-user credentials from the OAuth connection (design §5, deployed). */
 export function createOAuthSource({ resource, now }: { resource: string; now?: () => number }): CredentialSource {
-  return async ({ env, userId }) => {
-    const token = await accessTokenFor(env, userId, resource, now);
+  return async ({ env, userId, log }) => {
+    const token = await accessTokenFor(env, userId, resource, now, log);
     return token ? { authorization: `Bearer ${token}` } : null;
   };
 }

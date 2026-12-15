@@ -52,6 +52,7 @@ vi.mock("../mcp", async () => {
   return {
     loadMcpTools: async () => ({
       tools: state.trackerTools ? { "issue-tracker_search_issues": search } : {},
+      outcomes: [],
       close: async () => {},
     }),
   };

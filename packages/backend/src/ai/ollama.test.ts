@@ -47,10 +47,14 @@ describe("discoverOllama", () => {
 
   it("yields no models when the host is unreachable or times out", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const warnings: { message: string; context: unknown }[] = [];
+    const log = { set: () => {}, warn: (message: string, context?: unknown) => void warnings.push({ message, context }) };
     const down = vi.fn(async () => {
       throw new TypeError("fetch failed");
     }) as unknown as typeof fetch;
-    expect(await discoverOllama("http://down", { fetchImpl: down })).toEqual([]);
+    expect(await discoverOllama("http://down", { fetchImpl: down, log })).toEqual([]);
+    expect(warnings).toEqual([{ message: "Ollama discovery failed", context: { ollama: { discoveryError: "fetch failed" } } }]);
+    expect(warn).not.toHaveBeenCalled();
     const aborted = vi.fn(async (_u: unknown, init?: RequestInit) => {
       throw init?.signal?.reason ?? new Error("aborted");
     }) as unknown as typeof fetch;

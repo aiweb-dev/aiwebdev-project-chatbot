@@ -1,3 +1,4 @@
+import type { ForkableLogger } from "evlog";
 import type { Sandbox } from "@cloudflare/sandbox";
 import type { BugReportParams } from "./workflows/bug-report";
 
@@ -56,5 +57,7 @@ export type AppEnv = {
   Variables: {
     /** The signed-in Clerk user (set by auth/clerk.ts) */
     userId: string;
+    /** The request's log record (set by logging.ts `requestLogging`); add fields with `log.set` */
+    log: ForkableLogger;
   };
 };

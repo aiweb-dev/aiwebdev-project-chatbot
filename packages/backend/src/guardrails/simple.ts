@@ -1,6 +1,7 @@
 import { gatewayBaseUrl } from "../ai/gateway";
 import type { Gateway } from "../ai/settings";
-import type { SafetyChecker, GuardMessage, SafetyResult } from "./checker";
+import type { GuardLog, SafetyChecker, GuardMessage, SafetyResult } from "./checker";
+import { errorMessage } from "../logging";
 
 const INJECTION_PATTERNS = [
   /ignore\s+(all\s+)?(previous|prior|above)\s+(instructions|prompts)/i,
@@ -37,7 +38,7 @@ function regexCheck(text: string): SafetyResult {
  * (the gateway supplies the OpenAI key). Without a gateway, or when the
  * gateway can't serve the call, only the regex check applies.
  */
-export function createSimpleChecker(gateway: Gateway | null): SafetyChecker {
+export function createSimpleChecker(gateway: Gateway | null, log?: GuardLog): SafetyChecker {
   return async (messages: GuardMessage[]): Promise<SafetyResult> => {
     const text = messages.map((m) => m.content).join("\n");
 
@@ -45,7 +46,7 @@ export function createSimpleChecker(gateway: Gateway | null): SafetyChecker {
     if (!regex.safe) return regex;
 
     if (!gateway) {
-      console.warn("Moderation skipped: the user has no AI Gateway connected");
+      log?.set({ guardrail: { moderation: { skipped: "no AI Gateway connected" } } });
       return { safe: true, categories: [] };
     }
 
@@ -60,12 +61,12 @@ export function createSimpleChecker(gateway: Gateway | null): SafetyChecker {
         body: JSON.stringify({ input: text }),
       });
     } catch (error) {
-      console.error("Moderation request failed:", error instanceof Error ? error.message : "unknown error");
+      log?.warn("Moderation failed open", { guardrail: { moderation: { error: errorMessage(error) } } });
       return { safe: true, categories: [] };
     }
 
     if (!res.ok) {
-      console.error(`OpenAI Moderation API error through the gateway: ${res.status}`);
+      log?.warn("Moderation failed open", { guardrail: { moderation: { error: `HTTP ${res.status}` } } });
       return { safe: true, categories: [] };
     }
 

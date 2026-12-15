@@ -1,6 +1,6 @@
 import type { LanguageModelMiddleware } from "ai";
-import type { SafetyChecker, SafetyResult } from "./checker";
-import { extractNewMessages, categoryLabel } from "./checker";
+import type { GuardLog, SafetyChecker, SafetyResult } from "./checker";
+import { extractNewMessages } from "./checker";
 import { regexCheck } from "./simple";
 
 function findSentenceBoundary(text: string): number {
@@ -35,13 +35,14 @@ function buildRefusalMessage(categories: string[]): string {
 
 export function createGuardrailMiddleware(
   checker: SafetyChecker,
+  log?: GuardLog,
 ): LanguageModelMiddleware {
   let previousMessageCount = 0;
   let blockedResult: SafetyResult | null = null;
 
   function takeRefusal(): string {
     const categories = blockedResult!.categories;
-    console.warn(`Guardrail blocked input: ${categories.map(categoryLabel).join(", ")}`);
+    log?.set({ guardrail: { blocked: true, categories } });
     blockedResult = null;
     return buildRefusalMessage(categories);
   }

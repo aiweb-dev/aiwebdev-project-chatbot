@@ -6,6 +6,17 @@ const messages = [{ role: "user", content: "hello there" }] as Parameters<Return
 
 afterEach(() => vi.unstubAllGlobals());
 
+/** A stand-in for the request's record that keeps what was set and warned. */
+function fakeLog() {
+  const fields: Record<string, unknown> = {};
+  const warnings: { message: string; context: unknown }[] = [];
+  const log = {
+    set: (f: Record<string, unknown>) => void Object.assign(fields, f),
+    warn: (message: string, context?: unknown) => void warnings.push({ message, context }),
+  };
+  return { log, fields, warnings };
+}
+
 describe("simple tier moderation", () => {
   it("calls the user's gateway moderations endpoint with only the gateway token", async () => {
     const fetchMock = vi.fn(async () => new Response(JSON.stringify({ results: [{ flagged: false, categories: {} }] })));
@@ -23,14 +34,13 @@ describe("simple tier moderation", () => {
     expect(await createSimpleChecker(gateway)(messages)).toEqual({ safe: false, categories: ["SELF_HARM"] });
   });
 
-  it("skips moderation, with a log line, when there's no gateway", async () => {
+  it("skips moderation, noting it on the record, when there's no gateway", async () => {
     const fetchMock = vi.fn();
     vi.stubGlobal("fetch", fetchMock);
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    expect(await createSimpleChecker(null)(messages)).toEqual({ safe: true, categories: [] });
+    const { log, fields } = fakeLog();
+    expect(await createSimpleChecker(null, log)(messages)).toEqual({ safe: true, categories: [] });
     expect(fetchMock).not.toHaveBeenCalled();
-    expect(warn).toHaveBeenCalled();
-    warn.mockRestore();
+    expect(fields).toEqual({ guardrail: { moderation: { skipped: "no AI Gateway connected" } } });
   });
 
   it("still applies the regex check without a gateway", async () => {
@@ -38,14 +48,18 @@ describe("simple tier moderation", () => {
     expect(result.safe).toBe(false);
   });
 
-  it("fails open on an HTTP error or a network failure", async () => {
-    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+  it("fails open on an HTTP error or a network failure, with a warning on the record", async () => {
+    const { log, warnings } = fakeLog();
     vi.stubGlobal("fetch", async () => new Response("no", { status: 401 }));
-    expect((await createSimpleChecker(gateway)(messages)).safe).toBe(true);
+    expect((await createSimpleChecker(gateway, log)(messages)).safe).toBe(true);
     vi.stubGlobal("fetch", async () => {
       throw new TypeError("network down");
     });
-    expect((await createSimpleChecker(gateway)(messages)).safe).toBe(true);
-    error.mockRestore();
+    expect((await createSimpleChecker(gateway, log)(messages)).safe).toBe(true);
+    expect(warnings).toEqual([
+      { message: "Moderation failed open", context: { guardrail: { moderation: { error: "HTTP 401" } } } },
+      { message: "Moderation failed open", context: { guardrail: { moderation: { error: "network down" } } } },
+    ]);
+    expect(JSON.stringify(warnings)).not.toContain("gw-secret");
   });
 });

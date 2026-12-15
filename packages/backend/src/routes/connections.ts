@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import type { AppEnv } from "../types";
 import { getMcpServers, issueTrackerAuth } from "../mcp/config";
 import { trackerConnection, type TrackerIdentity } from "../mcp/identity";
+import { errorMessage, requestLog } from "../logging";
 
 const connections = new Hono<AppEnv>();
 
@@ -17,6 +18,7 @@ export interface ConnectionEntry {
 /** Each MCP server and the signed-in user's connection to it. Tokens are never included. */
 connections.get("/connections", async (c) => {
   const owner = c.get("userId");
+  const log = requestLog(c);
   const servers = getMcpServers(c.env).filter((server) => server.enabled);
 
   const entries = await Promise.all(
@@ -29,7 +31,7 @@ connections.get("/connections", async (c) => {
         if (!result.connected) return { ...base, status: "not_connected", canManage };
         return { ...base, status: "connected", ...(result.identity && { identity: result.identity }), canManage };
       } catch (error) {
-        console.error(`Connection status for "${server.name}" unavailable:`, error);
+        log.warn("Connection status unavailable", { connections: { server: server.name, error: errorMessage(error) } });
         return { ...base, status: "unavailable", canManage };
       }
     })

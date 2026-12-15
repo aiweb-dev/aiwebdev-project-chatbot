@@ -143,10 +143,12 @@ describe("rawLoader — x-mcp-header", () => {
         },
       })
     );
-    const { tools } = await rawLoader(server());
+    const { tools, skippedTools } = await rawLoader(server());
 
     expect(Object.keys(tools)).toEqual(["search"]);
-    expect(warn).toHaveBeenCalledTimes(4);
+    // Reported to the caller (it goes on the request's record), not printed.
+    expect(skippedTools?.map((t) => t.name)).toEqual(["number", "items", "dupe", "token"]);
+    expect(warn).not.toHaveBeenCalled();
     warn.mockRestore();
   });
 });

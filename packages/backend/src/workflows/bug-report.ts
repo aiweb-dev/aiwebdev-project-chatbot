@@ -8,6 +8,9 @@ import { withCredentials } from "../mcp";
 import { callMcpTool } from "../mcp/raw-loader";
 import { redactLog } from "./redact";
 import { BugDraftEditsSchema, draftBugReport, issueDescription, type BugDraft } from "./bug-draft";
+import { flushTelemetry, initTelemetry } from "../telemetry";
+import { createLogger } from "evlog";
+import { ensureLogger, errorMessage } from "../logging";
 import { recordProgress, type BugReportResult, type Duplicate } from "./progress";
 
 export const MAX_LOG_CHARS = 20_000;
@@ -84,29 +87,117 @@ export function rankDuplicates(
     .map((s) => s.dup);
 }
 
+/** What every step record says about the run. */
+interface RunInfo {
+  instanceId: string;
+  userId: string;
+  chatId?: string;
+}
+
+/**
+ * Wraps a step's body so each attempt writes one record: instance id, step,
+ * attempt, outcome, duration, starter and originating chat. Written inside the
+ * step, in a `finally`, so a replay (which skips finished steps) doesn't write
+ * it twice. It never holds the pasted log or the draft: only what `fn` sets,
+ * and `fn` sets no content. A logging failure can't change the step's result.
+ */
+export function loggedStep<T>(
+  env: Bindings,
+  run: RunInfo,
+  name: string,
+  fn: (ctx: { attempt: number }) => Promise<T>
+) {
+  return async (ctx: { attempt: number }): Promise<T> => {
+    let rec: ReturnType<typeof createLogger<Record<string, unknown>>> | undefined;
+    try {
+      ensureLogger(env);
+      rec = createLogger({
+        workflow: { instanceId: run.instanceId, step: name, attempt: ctx?.attempt },
+        user: { id: run.userId },
+        ...(run.chatId && { chat: { id: run.chatId } }),
+      });
+    } catch {
+      // Logging is best effort; the step still runs.
+    }
+    const started = Date.now();
+    try {
+      const result = await fn(ctx ?? { attempt: 1 });
+      rec?.set({ workflow: { outcome: "ok" } });
+      return result;
+    } catch (error) {
+      try {
+        rec?.error(errorMessage(error), { workflow: { outcome: "failed" } });
+      } catch {
+        // as above
+      }
+      throw error;
+    } finally {
+      try {
+        rec?.emit({ _durationMs: Date.now() - started });
+      } catch {
+        // as above
+      }
+    }
+  };
+}
+
 export class BugReportWorkflow extends WorkflowEntrypoint<Bindings, BugReportParams> {
   async run(event: WorkflowEvent<BugReportParams>, step: WorkflowStep): Promise<BugReportResult> {
     const { log, note, userId, model: modelId, effort, chatId } = event.payload;
     const id = event.instanceId;
     const db = this.env.DB;
+    const info: RunInfo = { instanceId: id, userId, chatId };
+    const logged = <T>(name: string, fn: (ctx: { attempt: number }) => Promise<T>) => loggedStep(this.env, info, name, fn);
 
     // 1. Mask secrets before anything else sees the log. Pure: no model call.
-    const redacted = await step.do("redact", async () => {
+    const redacted = await step.do("redact", logged("redact", async () => {
       await recordProgress(db, id, { userId, chatId: chatId ?? null, step: "redact" });
       return redactLog(log).text;
-    });
+    }));
 
     // 2. Structured draft. Off-schema output throws, so the step retries.
     const draft = await step.do(
       "draft",
       { retries: { limit: 3, delay: "2 seconds", backoff: "exponential" } },
-      async () => {
+      logged("draft", async () => {
         await recordProgress(db, id, { step: "draft" });
-        const { model, providerOptions } = await resolveDraftModel(this.env, { userId, model: modelId, effort });
-        const result = await draftBugReport({ model, providerOptions, redactedLog: redacted, note });
-        await recordProgress(db, id, { draft: result });
-        return result;
-      }
+        const { model, providerOptions, telemetryId } = await resolveDraftModel(this.env, {
+          userId,
+          model: modelId,
+          effort,
+        });
+        // The workflow is its own entrypoint, so it sets up tracing itself. The
+        // run's session is the chat that started it.
+        try {
+          initTelemetry(this.env);
+        } catch {
+          // Tracing is optional; the draft still runs without it.
+        }
+        try {
+          const result = await draftBugReport({
+            model,
+            providerOptions,
+            redactedLog: redacted,
+            note,
+            runtimeContext: {
+              userId,
+              model: modelId,
+              ...(chatId && { sessionId: chatId }),
+              ...(effort && { effort }),
+            },
+            telemetry: {
+              functionId: telemetryId,
+              includeRuntimeContext: { sessionId: true, userId: true, model: true, effort: true },
+            },
+          });
+          await recordProgress(db, id, { draft: result });
+          return result;
+        } finally {
+          // Export inside the step: work after it re-runs on every replay.
+          // flushTelemetry swallows export errors, so it can't fail the step.
+          await flushTelemetry();
+        }
+      })
     );
 
     // 3. Possible duplicates, shown on the approval card. Short retries, so a
@@ -114,7 +205,7 @@ export class BugReportWorkflow extends WorkflowEntrypoint<Bindings, BugReportPar
     await step.do(
       "dedupe",
       { retries: { limit: 2, delay: "2 seconds", backoff: "exponential" } },
-      async () => {
+      logged("dedupe", async () => {
         await recordProgress(db, id, { step: "dedupe" });
         const candidates: { id: string; title: string; status: string }[] = [];
         for (const word of [...words(draft.title)].slice(0, 3)) {
@@ -124,13 +215,13 @@ export class BugReportWorkflow extends WorkflowEntrypoint<Bindings, BugReportPar
         const dupes = rankDuplicates(draft.title, candidates);
         await recordProgress(db, id, { dupes });
         return dupes;
-      }
+      })
     );
 
     // 4. Durable pause for the user's decision (survives refreshes and deploys).
-    await step.do("await approval", async () => {
+    await step.do("await approval", logged("await approval", async () => {
       await recordProgress(db, id, { step: "approval" });
-    });
+    }));
     let approval: BugApproval;
     try {
       const event = await step.waitForEvent<BugApproval>("approval", {
@@ -139,9 +230,9 @@ export class BugReportWorkflow extends WorkflowEntrypoint<Bindings, BugReportPar
       });
       approval = event.payload;
     } catch {
-      return this.finish(step, id, { outcome: "expired" });
+      return this.finish(step, info, { outcome: "expired" });
     }
-    if (approval.decision !== "approve") return this.finish(step, id, { outcome: "rejected" });
+    if (approval.decision !== "approve") return this.finish(step, info, { outcome: "rejected" });
 
     const edits = BugDraftEditsSchema.safeParse(approval.edits ?? {});
     const final: BugDraft = { ...draft, ...(edits.success ? edits.data : {}) };
@@ -152,7 +243,7 @@ export class BugReportWorkflow extends WorkflowEntrypoint<Bindings, BugReportPar
       const issue = await step.do(
         "file",
         { retries: { limit: 3, delay: "2 seconds", backoff: "exponential" } },
-        async (ctx) => {
+        logged("file", async (ctx) => {
           await recordProgress(db, id, { step: "file", draft: final });
           let text: string;
           try {
@@ -181,12 +272,12 @@ export class BugReportWorkflow extends WorkflowEntrypoint<Bindings, BugReportPar
             throw new Error("chaos: response lost after create_issue");
           }
           return { id: created.id, title: created.title, replayed: created.replayed ?? false };
-        }
+        })
       );
-      return this.finish(step, id, { outcome: "filed", issue });
+      return this.finish(step, info, { outcome: "filed", issue });
     } catch (error) {
       if (error instanceof Error && FORBIDDEN.test(error.message)) {
-        return this.finish(step, id, {
+        return this.finish(step, info, {
           outcome: "not-permitted",
           message: "Your issue-tracker role can't create issues (viewers are read-only).",
         });
@@ -196,10 +287,13 @@ export class BugReportWorkflow extends WorkflowEntrypoint<Bindings, BugReportPar
   }
 
   /** Records the outcome for the card (as its own step, so it's written once) and returns it. */
-  private async finish(step: WorkflowStep, id: string, result: BugReportResult): Promise<BugReportResult> {
-    await step.do("record result", async () => {
-      await recordProgress(this.env.DB, id, { step: "done", result });
-    });
+  private async finish(step: WorkflowStep, info: RunInfo, result: BugReportResult): Promise<BugReportResult> {
+    await step.do(
+      "record result",
+      loggedStep(this.env, info, "record result", async () => {
+        await recordProgress(this.env.DB, info.instanceId, { step: "done", result });
+      })
+    );
     return result;
   }
 }

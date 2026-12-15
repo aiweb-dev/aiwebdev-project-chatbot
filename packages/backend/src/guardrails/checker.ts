@@ -1,4 +1,8 @@
 import type { LanguageModelMiddleware } from "ai";
+import type { RecordLog } from "../logging";
+
+/** The part of the request's record that guardrails write to. */
+export type GuardLog = RecordLog;
 
 type TransformParamsArg = Parameters<
   NonNullable<LanguageModelMiddleware["transformParams"]>

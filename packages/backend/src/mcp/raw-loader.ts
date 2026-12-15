@@ -1,5 +1,6 @@
 import { jsonSchema, tool, type ModelMessage, type ToolSet } from "ai";
 import type { McpServerConfig, McpToolLoader } from "./types";
+import { errorMessage } from "../logging";
 
 /**
  * Dual-era Streamable HTTP client. "Modern" MCP (2026-07-28+) is stateless:
@@ -460,12 +461,13 @@ export const rawLoader: McpToolLoader = async (server, hooks = {}) => {
   const settled = new Map<string, { content: McpContentBlock[] } | { error: unknown }>();
 
   const tools: ToolSet = {};
+  const skippedTools: { name: string; reason: string }[] = [];
   for (const def of definitions) {
     let headerParams: HeaderParam[];
     try {
       headerParams = collectHeaderParams(def.inputSchema);
     } catch (err) {
-      console.warn(`MCP server "${server.name}": skipping tool "${def.name}":`, (err as Error).message);
+      skippedTools.push({ name: def.name, reason: errorMessage(err) });
       continue;
     }
     tools[def.name] = tool({
@@ -522,7 +524,7 @@ export const rawLoader: McpToolLoader = async (server, hooks = {}) => {
     });
   }
 
-  return { tools, close: () => client.close() };
+  return { tools, skippedTools, close: () => client.close() };
 };
 
 /** The server doesn't offer the named tool (e.g. an older tracker without `whoami`). */

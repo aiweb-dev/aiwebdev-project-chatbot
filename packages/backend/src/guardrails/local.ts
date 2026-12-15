@@ -1,8 +1,9 @@
-import type { SafetyChecker, GuardMessage, SafetyResult } from "./checker";
+import type { GuardLog, SafetyChecker, GuardMessage, SafetyResult } from "./checker";
 import { parseLlamaGuardResponse } from "./checker";
 
 export function createLocalChecker(
-  baseUrl = "http://localhost:11434"
+  baseUrl = "http://localhost:11434",
+  log?: GuardLog
 ): SafetyChecker {
   return async (messages: GuardMessage[]): Promise<SafetyResult> => {
     if (messages.length === 0) return { safe: true, categories: [] };
@@ -23,7 +24,7 @@ export function createLocalChecker(
     });
 
     if (!res.ok) {
-      console.error(`Ollama Llama Guard error: ${res.status}`);
+      log?.warn("Llama Guard failed open", { guardrail: { moderation: { error: `HTTP ${res.status}` } } });
       return { safe: true, categories: [] };
     }
 

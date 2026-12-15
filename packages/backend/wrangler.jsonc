@@ -82,8 +82,11 @@
     "binding": "AI"
   },
 
+  // Each /api and /oauth request writes its own record (src/logging.ts), so
+  // Cloudflare's automatic per-request invocation log would only duplicate it.
   "observability": {
-    "enabled": true
+    "enabled": true,
+    "logs": { "enabled": true, "invocation_logs": false }
   },
 
   "rules": [

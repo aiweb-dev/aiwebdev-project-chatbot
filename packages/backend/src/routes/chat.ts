@@ -27,10 +27,11 @@ import {
 import { loadMcpTools } from "../mcp";
 import { issueTrackerAuth } from "../mcp/config";
 import { isConnected } from "../oauth/tokens";
-import type { McpElicitation } from "../mcp/types";
+import type { McpElicitation, McpServerOutcome } from "../mcp/types";
 import { loadSkill } from "../skills";
 import { buildSystemPrompt, SYSTEM_PROMPT_VERSION } from "../prompts/system";
 import { flushTelemetry } from "../telemetry";
+import { errorMessage, requestLog } from "../logging";
 import { createGuardrails } from "../guardrails";
 import { generateFollowups, wantsTitle } from "../structured/followups";
 import { claimChat, fallbackTitle, saveChat } from "../chats/store";
@@ -57,9 +58,10 @@ chat.post("/chat", async (c) => {
     id?: unknown;
   };
   const userId = c.get("userId");
+  const log = requestLog(c);
 
   // The same resolution /api/models uses, so the two can't disagree.
-  const { settings, models: available, defaultModel } = await loadUserModels(c.env, userId);
+  const { settings, models: available, defaultModel } = await loadUserModels(c.env, userId, log);
   const modelId = requestedModel ?? defaultModel;
   if (!modelId) return c.json({ error: "no_models", setupUrl: c.env.AI_SETTINGS_URL ?? null }, 409);
   const config = available.find((m) => m.id === modelId) ?? customModel(settings, modelId);
@@ -74,6 +76,7 @@ chat.post("/chat", async (c) => {
     effort = requestedEffort;
   }
   const chatId = typeof rawChatId === "string" && rawChatId.length <= 200 ? rawChatId : undefined;
+  log.set({ chat: { ...(chatId && { id: chatId }), model: modelId, ...(effort && { effort }) } });
   const supportsTools = config.supportsTools;
   // A tool call the user has approved or declined runs at the start of this
   // request, which needs a model with tools. Picking one without (or the page
@@ -109,18 +112,29 @@ chat.post("/chat", async (c) => {
 
   let mcpTools: ToolSet = {};
   let closeMcp = async () => {};
+  let mcpOutcomes: McpServerOutcome[] = [];
   if (supportsTools) {
     try {
-      ({ tools: mcpTools, close: closeMcp } = await loadMcpTools(c.env, {
+      ({ tools: mcpTools, close: closeMcp, outcomes: mcpOutcomes } = await loadMcpTools(c.env, {
         userId,
         // Not the request host: wrangler dev rewrites it to the route's domain.
         local: c.env.ENVIRONMENT === "development",
+        log,
       }, {
         onElicitation: (elicitation) => showElicitation(elicitation),
       }));
     } catch (error) {
-      console.error("MCP tool loading failed, using local tools only:", error);
+      log.warn("MCP tool loading failed, using local tools only", { mcp: { error: errorMessage(error) } });
     }
+    log.set({
+      mcp: {
+        loaded: mcpOutcomes.filter((o) => o.status === "loaded").map((o) => o.name),
+        skipped: mcpOutcomes.flatMap((o) => (o.status === "skipped" ? [{ name: o.name, reason: o.reason, ...(o.error && { error: o.error }) }] : [])),
+        skippedTools: mcpOutcomes.flatMap((o) =>
+          o.status === "loaded" ? (o.skippedTools ?? []).map((t) => ({ server: o.name, ...t })) : []
+        ),
+      },
+    });
   }
 
   // With per-user OAuth, a user who hasn't connected the issue tracker (or
@@ -164,7 +178,7 @@ chat.post("/chat", async (c) => {
   // Each call gets its own guardrail instance: the middleware tracks which
   // messages it has already checked.
   const guarded = () => {
-    const guardrails = createGuardrails(c.env, settings.gateway);
+    const guardrails = createGuardrails(c.env, settings.gateway, log);
     return guardrails
       ? wrapLanguageModel({
           model: baseModel as Parameters<typeof wrapLanguageModel>[0]["model"],
@@ -176,6 +190,20 @@ chat.post("/chat", async (c) => {
   // Repeats of an identical request (same conversation, prompt and tools) are
   // answered from the gateway's cache.
   const headers = config.source === "gateway" ? { "cf-aig-cache-ttl": GATEWAY_CACHE_TTL } : undefined;
+
+  // One telemetry context for every model call behind this message, so the
+  // follow-up call lands in the same Langfuse session as the answer.
+  const runtimeContext = {
+    promptVersion: SYSTEM_PROMPT_VERSION,
+    ...(chatId && { sessionId: chatId }),
+    userId,
+    model: modelId,
+    ...(effort && { effort }),
+  };
+  const telemetry = {
+    functionId: config.telemetryId,
+    includeRuntimeContext: { sessionId: true, userId: true, promptVersion: true, model: true, effort: true },
+  };
 
   const result = streamText({
     model: guarded(),
@@ -192,17 +220,8 @@ chat.post("/chat", async (c) => {
       ...(activeTools && { activeTools }),
       stopWhen: isStepCount(5),
     }),
-    runtimeContext: {
-      promptVersion: SYSTEM_PROMPT_VERSION,
-      ...(chatId && { sessionId: chatId }),
-      userId,
-      model: modelId,
-      ...(effort && { effort }),
-    },
-    telemetry: {
-      functionId: config.telemetryId,
-      includeRuntimeContext: { sessionId: true, userId: true, promptVersion: true, model: true, effort: true },
-    },
+    runtimeContext,
+    telemetry,
     onEnd() {
       c.executionCtx.waitUntil(cleanup());
     },
@@ -221,33 +240,55 @@ chat.post("/chat", async (c) => {
     return mapped.message;
   };
 
+  const saveReply = async ({
+    messages: endMessages,
+    responseMessage,
+    isAborted,
+  }: {
+    messages: UIMessage<ChatMetadata>[];
+    responseMessage: UIMessage<ChatMetadata>;
+    isAborted: boolean;
+  }) => {
+    if (!saveTo) return;
+    // Stopped before the model showed anything: the reply is just a shell
+    // (step and data parts), so the conversation ends at the user's message.
+    // Stopped mid tool call: the call never got a result, and a call without
+    // one makes the provider refuse the next turn, so it's closed as stopped.
+    const conversation = !isAborted
+      ? endMessages
+      : hasVisibleOutput(responseMessage)
+        ? endMessages.map((m) => (m.id === responseMessage.id ? closeUnfinishedToolCalls(m) : m))
+        : endMessages.filter((m) => m.id !== responseMessage.id);
+    const followups = responseMessage.parts.find((p) => p.type === "data-followups") as
+      | { data: { title?: string } }
+      | undefined;
+    try {
+      const written = await saveChat(c.env.DB, saveTo, {
+        messages: conversation,
+        title: followups?.data.title ?? fallbackTitle(conversation),
+        seq: saveSeq,
+      });
+      // false: a newer request for the chat saved first, so this one wrote nothing.
+      log.set({ chat: { saved: written ? true : "superseded", ...(isAborted && { aborted: true }) } });
+    } catch (error) {
+      log.error(error instanceof Error ? error : new Error(errorMessage(error)), {
+        chat: { saved: false, saveError: errorMessage(error) },
+      });
+    }
+  };
+
   const stream = createUIMessageStream<UIMessage<ChatMetadata>>({
     // With the original messages, onEnd gets the whole conversation, follow-ups
     // and metadata included, under the message id the client keeps.
     originalMessages: messages,
     onError: onModelError,
-    onEnd: async ({ messages: endMessages, responseMessage, isAborted }) => {
-      if (!saveTo) return;
-      // Stopped before the model showed anything: the reply is just a shell
-      // (step and data parts), so the conversation ends at the user's message.
-      // Stopped mid tool call: the call never got a result, and a call without
-      // one makes the provider refuse the next turn, so it's closed as stopped.
-      const conversation = !isAborted
-        ? endMessages
-        : hasVisibleOutput(responseMessage)
-          ? endMessages.map((m) => (m.id === responseMessage.id ? closeUnfinishedToolCalls(m) : m))
-          : endMessages.filter((m) => m.id !== responseMessage.id);
-      const followups = responseMessage.parts.find((p) => p.type === "data-followups") as
-        | { data: { title?: string } }
-        | undefined;
+    onEnd: async (end) => {
       try {
-        await saveChat(c.env.DB, saveTo, {
-          messages: conversation,
-          title: followups?.data.title ?? fallbackTitle(conversation),
-          seq: saveSeq,
-        });
-      } catch (error) {
-        console.error("Saving the chat failed:", error);
+        await saveReply(end);
+      } finally {
+        // The follow-up call ends after the answer's flush, so export again
+        // once the message is done (after the save, so a slow export can't delay it).
+        c.executionCtx.waitUntil(flushTelemetry());
       }
     },
     execute: async ({ writer }) => {
@@ -288,10 +329,17 @@ chat.post("/chat", async (c) => {
       const sendUsage = () => {
         requestUsage = messageUsage(calls, config.price);
         const previous = messages.at(-1)?.role === "assistant" ? messages.at(-1)?.metadata?.usage : undefined;
-        writer.write({
-          type: "message-metadata",
-          messageMetadata: { usage: previous ? addUsage(previous, requestUsage) : requestUsage },
+        const usage = previous ? addUsage(previous, requestUsage) : requestUsage;
+        // The record carries exactly what the saved message does, plus how many
+        // calls were behind this request and how many the gateway served from cache.
+        log.set({
+          usage: {
+            ...usage,
+            calls: calls.length,
+            gatewayCacheHits: calls.filter((call) => call.headers?.["cf-aig-cache-status"] === "HIT").length,
+          },
         });
+        writer.write({ type: "message-metadata", messageMetadata: { usage } });
       };
       // Paused for a confirmation: the answer isn't finished, so no follow-ups
       // (a chip sent now would orphan the pending tool call).
@@ -310,7 +358,10 @@ chat.post("/chat", async (c) => {
         withTitle,
         headers,
         abortSignal,
+        runtimeContext,
+        telemetry,
         onCall: (call) => calls.push(call),
+        onError: (error) => log.warn("Follow-up generation failed", { followups: { error: errorMessage(error) } }),
       });
       if (abortSignal.aborted) return;
       if (followups) writer.write({ type: "data-followups", data: followups });

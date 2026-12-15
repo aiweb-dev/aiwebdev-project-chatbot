@@ -72,7 +72,8 @@ describe("GET /api/connections", () => {
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
     const { byName } = await servers(deployed);
     expect(byName["issue-tracker"]).toMatchObject({ status: "unavailable" });
-    expect(logged).toHaveBeenCalled();
+    // Noted on the request's record (a detached one here), not printed.
+    expect(logged).not.toHaveBeenCalled();
     logged.mockRestore();
   });
 
