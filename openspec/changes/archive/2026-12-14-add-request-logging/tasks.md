@@ -39,3 +39,14 @@ Start after `telemetry-coverage` tasks 1.2 and 2.2 have landed: they edit the sa
 ## Workflow follow-up
 
 - Archive the change once it ships, so `openspec/specs/request-logging/spec.md` is created and the `deployment` requirement is updated.
+
+## Course checkpoints
+
+Rebuilt with `responsive-chat-feedback` and `telemetry-coverage` (see that change's tasks for the method and backups).
+- 11 (Observability): evlog and Hono `^4.13.26`, `logging.ts`, `requestLogging` on `/api/*` with the quiet `onError`, the `log` variable, Clerk, Ollama and model-list fields, `chat.{id,model,effort}`, `followups.error`, and invocation logs off. Telemetry coverage lands here too: the shared `runtimeContext` and `telemetry` for the follow-up call, the second flush, and `flushTelemetry` tests.
+- 13 (MCP): `mcp.{loaded,skipped,skippedTools}` and load outcomes, plus the connections warning.
+- 16 (Durable workflows): `loggedStep` records, and the draft traced to the originating chat's session (`telemetryId` from `resolveDraftModel`).
+- 17 (Guardrails): `guardrail.*` fields.
+- 19 (Infra & security): `/oauth/*` logging, `chat.saved`/`saveError`/`aborted`, `issueTracker.tokens` and `CredentialContext.log`.
+- 20 (Cost and budget): `usage` on the record.
+- Lockfiles: 05 to 10 keep their own (Hono 4.12.31). From 11, each is derived from `main`'s with `pnpm install --lockfile-only`, so only evlog and Hono differ from the previous tags.

@@ -58,3 +58,17 @@
 - Apply migration `0004` to production D1 before deploying the Worker (design, Migration Plan).
 - Archive `user-gateway-models` first, then this change, so the main chat-api spec reads cleanly.
 - Candidates for a follow-up change: message actions (copy, retry, edit), compact Trace tool rows, empty-state starter suggestions, sources, a context meter, and server-side progress during the server's work before the model starts.
+
+## Course checkpoints (`course` branch, `lesson-05` to `lesson-20`)
+
+Decided with the user (2026-12-14): spread this change, `add-request-logging` and `telemetry-coverage` across the lessons by topic. Rebuilt forward: each new tree is the original tag's tree plus the pieces up to its lesson, and the 3-way carry plus the per-lesson scripts end in `lesson-20` = `main` outside `openspec/`, `AGENTS.md` and `.github/workflows/lesson-tags.yml`. Backups: the `backup/rcf-logging/course` branch and `backup/rcf-logging/lesson-*` tags, both local.
+
+**Where each piece lands**
+- 05 (Streaming): Stop (`onStop`, `lib/stop.ts` drops a reply that showed nothing, "Stopped" marker), the server abort (`abortSignal` and `enable_request_signal`) and the progress row ("Thinking…"). Trace arrives at 08, so 05's row and marker use the Spinner and plain text.
+- 07 (Model selection): summarized Anthropic thinking, GPT-6 Luna's reasoning summary (`sendReasoning`), and Sonnet 5.5's `between_tools` for off. Lesson 07 doesn't render reasoning yet.
+- 08 (Local inference): an empty reasoning part as a plain line (`isEmpty`), and the Trace-based progress row and marker with "Working…".
+- 10 (Structured data): Stop also cancels the follow-up call, and a stopped reply gets no follow-ups.
+- 12 (Tool calling): "Running <tool>…", and a cut-off tool call is closed as stopped (`closeUnfinishedToolCalls`, `ToolHeader` `stopped`).
+- 13 (MCP): the approval states in the progress row, and Stop while tools load ends with 499 before the model runs.
+- 19 (Infra & security): newest request wins (`0004_chat_request_seq.sql`, `claimChat` seq, conditional `saveChat`), the partial save, the backend's `closeUnfinishedToolCalls`, and the frontend vitest files (frontend tests arrive at 19).
+- 20: unchanged apart from carrying the above.
