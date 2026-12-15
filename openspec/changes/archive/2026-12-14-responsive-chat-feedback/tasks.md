@@ -72,3 +72,5 @@ Decided with the user (2026-12-14): spread this change, `add-request-logging` an
 - 13 (MCP): the approval states in the progress row, and Stop while tools load ends with 499 before the model runs.
 - 19 (Infra & security): newest request wins (`0004_chat_request_seq.sql`, `claimChat` seq, conditional `saveChat`), the partial save, the backend's `closeUnfinishedToolCalls`, and the frontend vitest files (frontend tests arrive at 19).
 - 20: unchanged apart from carrying the above.
+
+Checked 2026-12-15: every tag installs (frozen lockfile), typechecks, builds and passes its backend tests (and frontend tests from 19), with 19 and 20 also under Node 22. The user confirmed the push, including the first in-place rebuild of `lesson-05`: `main`, `course` and `lesson-05`, `lesson-07` to `lesson-20` were force-pushed by name, and Lesson tags run 49676067388 passed for all 17 tags.
